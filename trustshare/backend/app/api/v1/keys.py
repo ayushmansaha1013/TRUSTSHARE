@@ -11,7 +11,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_roles
+from app.api.deps import get_current_user
+from app.core.rbac import require_roles
+
+
 from app.core.config import get_settings
 from app.core.security import unwrap_key
 from app.db.postgres import get_db

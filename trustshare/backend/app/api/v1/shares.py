@@ -29,7 +29,7 @@ from app.schemas.share import (
     ShareLinkOut,
 )
 
-from app.services.storage import decrypt_file_stream
+from app.services.storage import stream_decrypted_version
 
 router = APIRouter(prefix="/shares", tags=["Sharing & ACLs (M2)"])
 

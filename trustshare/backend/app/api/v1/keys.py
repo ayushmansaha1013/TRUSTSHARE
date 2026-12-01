@@ -12,9 +12,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.core.rbac import require_roles
-
-
 from app.core.config import get_settings
 from app.core.security import unwrap_key
 from app.db.postgres import get_db
@@ -35,8 +32,10 @@ def _wrap_with_kek(dek: bytes, kek: bytes) -> str:
 @router.get("/status", response_model=KeyStatusOut)
 def get_key_status(
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "manager")),
+    current_user: User = Depends(get_current_user),
 ):
+    if current_user.role not in ("admin", "manager"):
+        raise HTTPException(status_code=403, detail="Admin or Manager role required")
     settings = get_settings()
     total_deks = db.query(FileVersion).count()
     return KeyStatusOut(
@@ -53,12 +52,15 @@ def rotate_master_kek(
     payload: KeyRotateRequest,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    current_user: User = Depends(get_current_user),
 ):
     """
     Rotate the Master KEK by re-wrapping all 32-byte FileVersion DEKs in the database.
     Encrypted file blobs on disk / S3 do NOT need to be re-encrypted.
     """
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required")
+
     settings = get_settings()
     if payload.new_kek_b64:
         try:

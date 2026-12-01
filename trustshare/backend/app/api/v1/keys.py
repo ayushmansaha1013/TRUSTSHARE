@@ -18,7 +18,7 @@ from app.db.postgres import get_db
 from app.models.file import FileVersion
 from app.models.user import User
 from app.schemas.share import KeyRotateOut, KeyRotateRequest, KeyStatusOut
-from app.services.audit import record_audit_event
+
 
 router = APIRouter(prefix="/keys", tags=["Encryption Key Management (M2)"])
 
@@ -85,16 +85,7 @@ def rotate_master_kek(
     new_ver = prev_ver + 1
     db.commit()
 
-    record_audit_event(
-        action="keys.kek_rotated",
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        actor_role=current_user.role,
-        resource_type="encryption_key",
-        resource_id=f"kek-v{new_ver}",
-        ip_address=request.client.host if request.client else None,
-        details={"previous_version": prev_ver, "new_version": new_ver, "rewrapped_deks": rewrapped},
-    )
+    
 
     return KeyRotateOut(
         previous_kek_version=prev_ver,

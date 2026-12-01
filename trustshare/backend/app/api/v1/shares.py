@@ -28,8 +28,7 @@ from app.schemas.share import (
     ShareLinkCreate,
     ShareLinkOut,
 )
-
-from app.services.storage import stream_decrypted_version
+from app.services.storage import stream_decrypted_blob
 
 router = APIRouter(prefix="/shares", tags=["Sharing & ACLs (M2)"])
 
@@ -56,10 +55,6 @@ def _require_file_owner_or_admin(db: Session, file_id: str, user: User) -> FileR
         raise HTTPException(status_code=403, detail="Only the file owner or an admin can manage sharing")
     return rec
 
-
-# ---------------------------------------------------------------------------
-# Temporary Expiring Share Links
-# ---------------------------------------------------------------------------
 
 @router.post("/links", response_model=ShareLinkOut, status_code=status.HTTP_201_CREATED)
 def create_share_link(
@@ -91,8 +86,6 @@ def create_share_link(
     db.add(link)
     db.commit()
     db.refresh(link)
-
-    
 
     return ShareLinkOut(
         id=link.id,
@@ -154,10 +147,6 @@ def revoke_share_link(
     return {"status": "revoked", "id": link.id}
 
 
-# ---------------------------------------------------------------------------
-# Public Token-Gated Share Endpoints (no login required)
-# ---------------------------------------------------------------------------
-
 def _resolve_active_link(db: Session, token: str) -> tuple[ShareLink, FileRecord]:
     link = db.query(ShareLink).filter(ShareLink.token_hash == _hash_token(token)).first()
     if not link or link.is_revoked:
@@ -213,19 +202,13 @@ def download_public_share(
     link.download_count += 1
     db.commit()
 
-    
-
-    stream =stream_decrypted_version(ver.storage_key, ver.wrapped_dek_b64)
+    stream = stream_decrypted_blob(ver.storage_key, ver.wrapped_dek_b64)
     headers = {
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(rec.name)}",
         "X-TrustShare-Encrypted": "AES-256-GCM",
     }
     return StreamingResponse(stream, media_type=rec.mime_type, headers=headers)
 
-
-# ---------------------------------------------------------------------------
-# Per-User File Permissions (ACLs)
-# ---------------------------------------------------------------------------
 
 @router.post("/permissions", response_model=FilePermissionOut, status_code=status.HTTP_201_CREATED)
 def grant_file_permission(

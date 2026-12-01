@@ -28,7 +28,7 @@ from app.schemas.share import (
     ShareLinkCreate,
     ShareLinkOut,
 )
-from app.services.audit import record_audit_event
+
 from app.services.storage import decrypt_file_stream
 
 router = APIRouter(prefix="/shares", tags=["Sharing & ACLs (M2)"])
@@ -92,16 +92,7 @@ def create_share_link(
     db.commit()
     db.refresh(link)
 
-    record_audit_event(
-        action="share.link_created",
-        actor_id=current_user.id,
-        actor_email=current_user.email,
-        actor_role=current_user.role,
-        resource_type="file",
-        resource_id=rec.id,
-        ip_address=request.client.host if request.client else None,
-        details={"share_id": link.id, "expires_in_hours": payload.expires_in_hours, "has_password": bool(payload.password)},
-    )
+    
 
     return ShareLinkOut(
         id=link.id,
@@ -222,16 +213,7 @@ def download_public_share(
     link.download_count += 1
     db.commit()
 
-    record_audit_event(
-        action="share.public_download",
-        actor_id=None,
-        actor_email="public-share-link",
-        actor_role="public",
-        resource_type="file",
-        resource_id=rec.id,
-        ip_address=request.client.host if request.client else None,
-        details={"share_id": link.id, "download_count": link.download_count},
-    )
+    
 
     stream = decrypt_file_stream(ver.storage_key, ver.wrapped_dek_b64)
     headers = {

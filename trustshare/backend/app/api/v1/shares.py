@@ -215,7 +215,7 @@ def download_public_share(
 
     
 
-    stream = decrypt_file_stream(ver.storage_key, ver.wrapped_dek_b64)
+    stream =stream_decrypted_version(ver.storage_key, ver.wrapped_dek_b64)
     headers = {
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(rec.name)}",
         "X-TrustShare-Encrypted": "AES-256-GCM",

@@ -1,0 +1,34 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+!.env.local.example
+
+# Frontend
+frontend/node_modules/
+frontend/.next/
+
+# Python
+__pycache__/
+*.pyc
+backend/.venv/
+venv/
+
+# System
+.DS_Store
+
+# Python environments and build files
+backend/venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# IDE
+.vscode/
+.idea/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3

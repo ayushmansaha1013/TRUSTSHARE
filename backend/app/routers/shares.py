@@ -1,0 +1,316 @@
+import io
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from cryptography.exceptions import InvalidTag
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.crypto import decrypt_file_bytes
+from app.core.security import get_current_user, get_optional_user, hash_password, sha256_hex, verify_password
+from app.core.storage import get_storage_backend
+from app.db.database import get_db
+from app.models.models import FileRecord, FileVersion, ShareActivityLog, ShareLink, User
+from app.schemas.schemas import (
+    PublicShareAccessRequest,
+    PublicShareMetaOut,
+    ShareActivityOut,
+    ShareCreate,
+    ShareCreatedOut,
+    ShareOut,
+)
+
+router = APIRouter(prefix="/api/shares", tags=["Module 3: Secure Sharing & Monitoring"])
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _log_share_activity(
+    db: Session,
+    share_link: ShareLink,
+    action: str,
+    request: Request,
+    actor_email: str | None = None,
+    details: dict | None = None,
+) -> None:
+    log = ShareActivityLog(
+        share_link_id=share_link.id,
+        file_id=share_link.file_id,
+        actor_email=actor_email,
+        action=action,
+        ip_address=request.client.host if request.client else None,
+        user_agent=(request.headers.get("user-agent") or "")[:255],
+        details=details,
+    )
+    db.add(log)
+    db.commit()
+
+
+def _share_status(share: ShareLink) -> str:
+    if share.is_revoked:
+        return "revoked"
+    if share.expires_at and _ensure_utc(share.expires_at) < datetime.now(timezone.utc):
+        return "expired"
+    if share.max_downloads is not None and share.download_count >= share.max_downloads:
+        return "limit_reached"
+    return "active"
+
+
+def _to_share_out(share: ShareLink) -> ShareOut:
+    return ShareOut(
+        id=share.id,
+        file_id=share.file_id,
+        file_name=share.file.original_name if share.file else None,
+        label=share.label,
+        permission=share.permission,
+        access_level=share.access_level,
+        allowed_email=share.allowed_email,
+        has_password=bool(share.password_hash),
+        expires_at=share.expires_at,
+        max_downloads=share.max_downloads,
+        download_count=share.download_count,
+        is_revoked=share.is_revoked,
+        created_at=share.created_at,
+    )
+
+
+@router.post("", response_model=ShareCreatedOut, status_code=status.HTTP_201_CREATED)
+def create_share_link(
+    payload: ShareCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    file_record = (
+        db.query(FileRecord)
+        .filter(FileRecord.id == payload.file_id, FileRecord.owner_id == current_user.id)
+        .first()
+    )
+    if not file_record:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
+
+    if payload.access_level == "specific_email" and not payload.allowed_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="allowed_email is required when access_level is 'specific_email'.",
+        )
+
+    raw_token = secrets.token_urlsafe(32)
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(hours=payload.expires_in_hours)
+        if payload.expires_in_hours is not None
+        else None
+    )
+
+    share = ShareLink(
+        file_id=file_record.id,
+        created_by=current_user.id,
+        token_hash=sha256_hex(raw_token),
+        label=payload.label,
+        permission=payload.permission,
+        access_level=payload.access_level,
+        allowed_email=payload.allowed_email.lower() if payload.allowed_email else None,
+        password_hash=hash_password(payload.password) if payload.password else None,
+        expires_at=expires_at,
+        max_downloads=payload.max_downloads,
+    )
+    db.add(share)
+    db.commit()
+    db.refresh(share)
+
+    base_out = _to_share_out(share)
+    return ShareCreatedOut(
+        **base_out.model_dump(),
+        token=raw_token,
+        share_url=f"{settings.FRONTEND_URL.rstrip('/')}/share/{raw_token}",
+    )
+
+
+@router.get("", response_model=list[ShareOut])
+def list_my_shares(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shares = (
+        db.query(ShareLink)
+        .filter(ShareLink.created_by == current_user.id)
+        .order_by(ShareLink.created_at.desc())
+        .all()
+    )
+    return [_to_share_out(s) for s in shares]
+
+
+@router.delete("/{share_id}")
+def revoke_share(
+    share_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    share = (
+        db.query(ShareLink)
+        .filter(ShareLink.id == share_id, ShareLink.created_by == current_user.id)
+        .first()
+    )
+    if not share:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share link not found.")
+
+    share.is_revoked = True
+    db.commit()
+    _log_share_activity(db, share, "revoked", request, actor_email=current_user.email)
+    return {"message": "Share link revoked."}
+
+
+@router.get("/{share_id}/activity", response_model=list[ShareActivityOut])
+def get_share_activity(
+    share_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    share = (
+        db.query(ShareLink)
+        .filter(ShareLink.id == share_id, ShareLink.created_by == current_user.id)
+        .first()
+    )
+    if not share:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share link not found.")
+    return share.activity_logs
+
+
+@router.get("/public/{token}/meta", response_model=PublicShareMetaOut)
+def get_public_share_meta(token: str, db: Session = Depends(get_db)):
+    share = db.query(ShareLink).filter(ShareLink.token_hash == sha256_hex(token)).first()
+    if not share or not share.file:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share link not found.")
+
+    return PublicShareMetaOut(
+        file_name=share.file.original_name,
+        mime_type=share.file.mime_type,
+        size_bytes=share.file.size_bytes,
+        permission=share.permission,
+        access_level=share.access_level,
+        requires_password=bool(share.password_hash),
+        requires_auth=share.access_level in ("authenticated", "specific_email"),
+        expires_at=share.expires_at,
+        max_downloads=share.max_downloads,
+        download_count=share.download_count,
+        status=_share_status(share),
+    )
+
+
+@router.post("/public/{token}/access")
+def access_public_share(
+    token: str,
+    request: Request,
+    payload: PublicShareAccessRequest | None = None,
+    current_user: User | None = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    share = db.query(ShareLink).filter(ShareLink.token_hash == sha256_hex(token)).first()
+    if not share or not share.file:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Share link not found.")
+
+    actor_email = current_user.email if current_user else None
+
+    if share.is_revoked:
+        _log_share_activity(db, share, "denied_revoked", request, actor_email=actor_email)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This share link has been revoked.")
+
+    if share.expires_at and _ensure_utc(share.expires_at) < datetime.now(timezone.utc):
+        _log_share_activity(db, share, "denied_expired", request, actor_email=actor_email)
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="This share link has expired.")
+
+    if share.max_downloads is not None and share.download_count >= share.max_downloads:
+        _log_share_activity(db, share, "denied_limit", request, actor_email=actor_email)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Maximum download limit reached for this link.",
+        )
+
+    if share.access_level == "authenticated" and current_user is None:
+        _log_share_activity(db, share, "denied_auth", request, actor_email=None)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in required to access this shared file.",
+        )
+
+    if share.access_level == "specific_email":
+        if current_user is None:
+            _log_share_activity(db, share, "denied_auth", request, actor_email=None)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sign in as the authorized recipient to access this file.",
+            )
+        if current_user.email.lower() != (share.allowed_email or "").lower():
+            _log_share_activity(
+                db,
+                share,
+                "denied_auth",
+                request,
+                actor_email=current_user.email,
+                details={"reason": "email_mismatch"},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account is not authorized to access this link.",
+            )
+
+    if share.password_hash:
+        provided_pw = payload.password if payload else None
+        if not provided_pw or not verify_password(provided_pw, share.password_hash):
+            _log_share_activity(db, share, "denied_password", request, actor_email=actor_email)
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid share link password.")
+
+    file_record = share.file
+    ver = (
+        db.query(FileVersion)
+        .filter(
+            FileVersion.file_id == file_record.id,
+            FileVersion.version_num == file_record.current_version,
+        )
+        .first()
+    )
+    if not ver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Encrypted file version missing.")
+
+    storage = get_storage_backend()
+    ciphertext = storage.load(ver.storage_key)
+    aad = f"file:{file_record.id}:v:{ver.version_num}".encode("utf-8")
+
+    try:
+        plaintext = decrypt_file_bytes(
+            ciphertext,
+            ver.wrapped_dek,
+            ver.file_nonce,
+            ver.wrap_nonce,
+            associated_data=aad,
+        )
+    except InvalidTag as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Integrity check failed on encrypted file.",
+        ) from exc
+
+    share.download_count += 1
+    db.commit()
+
+    action = "view" if share.permission == "view" else "download"
+    _log_share_activity(
+        db,
+        share,
+        action,
+        request,
+        actor_email=actor_email,
+        details={"version": ver.version_num},
+    )
+
+    disposition = "inline" if share.permission == "view" else "attachment"
+    headers = {
+        "Content-Disposition": f'{disposition}; filename="{file_record.original_name}"',
+        "X-Content-Type-Options": "nosniff",
+    }
+    return StreamingResponse(io.BytesIO(plaintext), media_type=file_record.mime_type, headers=headers)

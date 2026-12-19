@@ -75,6 +75,141 @@ export interface ShareActivityItem {
   created_at: string;
 }
 
+export interface NotificationItem {
+  id: number;
+  user_id: number;
+  notif_type: string;
+  severity: "info" | "warning" | "critical";
+  title: string;
+  message: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface AuditLogItem {
+  id: number;
+  user_id: number | null;
+  actor_email: string | null;
+  action: string;
+  resource_type: string | null;
+  resource_id: number | null;
+  status: string;
+  ip_address: string | null;
+  user_agent: string | null;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface SecurityAlertItem {
+  id: number;
+  user_id: number | null;
+  alert_type: string;
+  severity: string;
+  ip_address: string | null;
+  actor_email: string | null;
+  description: string;
+  is_resolved: boolean;
+  created_at: string;
+}
+
+export interface EncryptionKeyItem {
+  id: number;
+  version_label: string;
+  fingerprint: string;
+  is_active: boolean;
+  wrapped_file_versions: number;
+  created_at: string;
+}
+
+export interface AnalyticsOverview {
+  used_bytes: number;
+  quota_bytes: number;
+  usage_percent: number;
+  total_files: number;
+  total_versions: number;
+  categories: { category: string; count: number; size_bytes: number }[];
+  summary: {
+    total_uploads: number;
+    total_downloads: number;
+    active_shares: number;
+    expired_or_revoked_shares: number;
+    failed_logins: number;
+    open_alerts: number;
+  };
+  daily_activity: { date: string; uploads: number; downloads: number; denied: number }[];
+}
+
+export interface OrgItem {
+  id: number;
+  name: string;
+  slug: string;
+  description: string | null;
+  owner_id: number;
+  my_role: string;
+  member_count: number;
+  file_count: number;
+  created_at: string;
+}
+
+export interface OrgMemberItem {
+  id: number;
+  user_id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  created_at: string;
+}
+
+export interface OrgFileItem {
+  id: number;
+  file_id: number;
+  original_name: string;
+  category: string;
+  size_bytes: number;
+  current_version: number;
+  permission: "view" | "download";
+  shared_by_email: string | null;
+  created_at: string;
+}
+
+export interface AnomalyScoreItem {
+  actor_email: string;
+  user_id: number | null;
+  risk_score: number;
+  risk_level: "low" | "medium" | "high" | "critical";
+  factors: string[];
+  events_24h: number;
+  failed_logins_24h: number;
+  downloads_24h: number;
+  denied_shares_24h: number;
+}
+
+export interface EventBusLogItem {
+  id: number;
+  event_type: string;
+  source_service: string;
+  status: string;
+  payload: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface ExternalDispatchItem {
+  id: number;
+  service: string;
+  recipient: string | null;
+  subject: string;
+  status: string;
+  created_at: string;
+}
+
+export interface CaptchaChallenge {
+  mode: "local" | "turnstile";
+  enabled: boolean;
+  question: string | null;
+  token: string | null;
+  site_key: string | null;
+}
+
 const api = axios.create({
   baseURL: API_BASE_URL,
 });
@@ -170,6 +305,42 @@ export function formatBytes(bytes: number): string {
     i++;
   }
   return `${val.toFixed(1)} ${units[i]}`;
+}
+
+/** Parse API timestamps; values without a timezone suffix are treated as UTC. */
+export function parseDate(value: string): Date {
+  const hasZone = /([zZ]|[+-]\d{2}:?\d{2})$/.test(value);
+  return new Date(hasZone ? value : `${value}Z`);
+}
+
+export function timeAgo(value: string): string {
+  const secs = Math.round((Date.now() - parseDate(value).getTime()) / 1000);
+  if (secs < 45) return "just now";
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  if (days < 30) return `${days}d ago`;
+  return parseDate(value).toLocaleDateString();
+}
+
+export function timeUntil(value: string): string {
+  const secs = Math.round((parseDate(value).getTime() - Date.now()) / 1000);
+  if (secs <= 0) return "expired";
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `in ${mins}m`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 48) return `in ${hrs}h`;
+  return `in ${Math.round(hrs / 24)}d`;
+}
+
+export function apiError(err: unknown, fallback = "Something went wrong."): string {
+  const e = err as { response?: { data?: { detail?: unknown } } };
+  const detail = e.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg);
+  return fallback;
 }
 
 export default api;

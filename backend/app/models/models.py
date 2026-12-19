@@ -162,3 +162,119 @@ class ShareActivityLog(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     share_link = relationship("ShareLink", back_populates="activity_logs")
+
+
+class EncryptionKey(Base):
+    __tablename__ = "encryption_keys"
+
+    id = Column(Integer, primary_key=True, index=True)
+    version_label = Column(String(16), unique=True, nullable=False, index=True)
+    fingerprint = Column(String(64), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_email = Column(String(255), nullable=True, index=True)
+    action = Column(String(64), nullable=False, index=True)
+    resource_type = Column(String(40), nullable=True)
+    resource_id = Column(Integer, nullable=True)
+    status = Column(String(20), nullable=False, index=True)  # success | failed | warning | blocked
+    ip_address = Column(String(64), nullable=True, index=True)
+    user_agent = Column(String(255), nullable=True)
+    details = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    notif_type = Column(String(40), nullable=False)
+    severity = Column(String(20), default="info", nullable=False)  # info | warning | critical
+    title = Column(String(160), nullable=False)
+    message = Column(Text, nullable=False)
+    is_read = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class SecurityAlert(Base):
+    __tablename__ = "security_alerts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    alert_type = Column(String(64), nullable=False, index=True)
+    severity = Column(String(20), nullable=False)  # low | medium | high | critical
+    ip_address = Column(String(64), nullable=True)
+    actor_email = Column(String(255), nullable=True)
+    description = Column(Text, nullable=False)
+    is_resolved = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class Organization(Base):
+    __tablename__ = "organizations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=False)
+    slug = Column(String(120), unique=True, nullable=False, index=True)
+    description = Column(Text, nullable=True)
+    owner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    members = relationship("OrganizationMember", back_populates="organization", cascade="all, delete-orphan")
+    shared_files = relationship("OrganizationFile", back_populates="organization", cascade="all, delete-orphan")
+
+
+class OrganizationMember(Base):
+    __tablename__ = "organization_members"
+
+    id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    role = Column(String(24), default="member", nullable=False)  # owner | admin | member | guest
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    organization = relationship("Organization", back_populates="members")
+    user = relationship("User")
+
+
+class OrganizationFile(Base):
+    __tablename__ = "organization_files"
+
+    id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    file_id = Column(Integer, ForeignKey("files.id", ondelete="CASCADE"), nullable=False, index=True)
+    shared_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    permission = Column(String(20), default="download", nullable=False)  # view | download
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    organization = relationship("Organization", back_populates="shared_files")
+    file = relationship("FileRecord")
+
+
+class EventBusLog(Base):
+    __tablename__ = "event_bus_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_type = Column(String(64), nullable=False, index=True)
+    source_service = Column(String(40), nullable=False)
+    status = Column(String(24), default="processed", nullable=False)  # queued | processed | failed
+    payload = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class ExternalDispatchLog(Base):
+    __tablename__ = "external_dispatch_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    service = Column(String(32), nullable=False, index=True)  # sendgrid | fcm | turnstile
+    recipient = Column(String(255), nullable=True)
+    subject = Column(String(160), nullable=False)
+    status = Column(String(32), default="queued_local", nullable=False)  # sent | queued_local | failed
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

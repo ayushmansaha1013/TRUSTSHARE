@@ -12,6 +12,14 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.external import create_captcha_challenge, verify_captcha
+from app.core.monitoring import (
+    check_login_brute_force,
+    create_notification,
+    get_client_ip,
+    is_login_rate_limited,
+    record_audit_log,
+)
 from app.core.security import (
     bearer_scheme,
     create_access_token,
@@ -26,6 +34,7 @@ from app.core.security import (
 from app.db.database import get_db
 from app.models.models import PasswordResetToken, User, UserSession
 from app.schemas.schemas import (
+    CaptchaChallengeOut,
     ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
@@ -52,7 +61,7 @@ def _issue_session_tokens(user: User, request: Request, db: Session) -> TokenRes
     session = UserSession(
         user_id=user.id,
         refresh_token_hash=sha256_hex(refresh_token),
-        ip_address=request.client.host if request.client else None,
+        ip_address=get_client_ip(request),
         user_agent=(request.headers.get("user-agent") or "")[:255],
         expires_at=expires_at,
     )
@@ -68,8 +77,52 @@ def _issue_session_tokens(user: User, request: Request, db: Session) -> TokenRes
     )
 
 
+@router.get("/captcha", response_model=CaptchaChallengeOut)
+def get_captcha():
+    return create_captcha_challenge()
+
+
+@router.get("/has-admin")
+def has_admin(db: Session = Depends(get_db)):
+    exists = db.query(User).filter(User.role == "admin").first() is not None
+    return {"has_admin": exists}
+
+
+@router.post("/bootstrap-admin", response_model=TokenResponse)
+def bootstrap_admin(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """One-time initial admin setup: only allowed when zero admins exist in the database."""
+    existing_admin = db.query(User).filter(User.role == "admin").first()
+    if existing_admin is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="An admin account already exists. Ask an existing admin to promote you.",
+        )
+    current_user.role = "admin"
+    db.commit()
+    db.refresh(current_user)
+    record_audit_log(
+        db,
+        action="BOOTSTRAP_ADMIN",
+        status="warning",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="user",
+        resource_id=current_user.id,
+    )
+    return _issue_session_tokens(current_user, request, db)
+
+
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    ip = get_client_ip(request)
+    if not verify_captcha(payload.captcha_token, payload.captcha_answer, remote_ip=ip):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Captcha verification failed.")
+
     existing = db.query(User).filter(User.email == payload.email.lower()).first()
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered.")
@@ -78,18 +131,60 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         email=payload.email.lower(),
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
-        role="user",
+        role=payload.account_type,
     )
     db.add(user)
     db.commit()
     db.refresh(user)
+    record_audit_log(
+        db,
+        action="REGISTER",
+        status="success",
+        request=request,
+        user_id=user.id,
+        actor_email=user.email,
+        resource_type="auth",
+        details={"role": user.role},
+    )
     return _issue_session_tokens(user, request, db)
 
 
 @router.post("/login", response_model=TokenResponse)
 def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == payload.email.lower()).first()
+    email_lower = payload.email.lower()
+    ip = get_client_ip(request)
+
+    if not verify_captcha(payload.captcha_token, payload.captcha_answer, remote_ip=ip):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Captcha verification failed.")
+
+    if is_login_rate_limited(db, email_lower, ip):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Account/IP temporarily flagged.",
+        )
+
+    user = db.query(User).filter(User.email == email_lower).first()
     if not user or not verify_password(payload.password, user.password_hash):
+        record_audit_log(
+            db,
+            action="LOGIN_FAILED",
+            status="failed",
+            request=request,
+            user_id=user.id if user else None,
+            actor_email=email_lower,
+            resource_type="auth",
+        )
+        if check_login_brute_force(
+            db,
+            email_lower,
+            ip,
+            request,
+            target_user_id=user.id if user else None,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed login attempts. Account/IP temporarily flagged.",
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -103,11 +198,29 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
             )
         totp = pyotp.TOTP(user.mfa_secret)
         if not totp.verify(payload.mfa_code.strip(), valid_window=1):
+            record_audit_log(
+                db,
+                action="MFA_FAILED",
+                status="failed",
+                request=request,
+                user_id=user.id,
+                actor_email=user.email,
+                resource_type="auth",
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid MFA verification code.",
             )
 
+    record_audit_log(
+        db,
+        action="LOGIN_SUCCESS",
+        status="success",
+        request=request,
+        user_id=user.id,
+        actor_email=user.email,
+        resource_type="auth",
+    )
     return _issue_session_tokens(user, request, db)
 
 
@@ -284,7 +397,7 @@ def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db
 
 
 @router.post("/reset-password")
-def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
+def reset_password(payload: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == payload.email.lower()).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid OTP or email.")
@@ -308,6 +421,23 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
     # Revoke active sessions upon password reset
     db.query(UserSession).filter(UserSession.user_id == user.id).update({"is_revoked": True})
     db.commit()
+    record_audit_log(
+        db,
+        action="PASSWORD_RESET",
+        status="success",
+        request=request,
+        user_id=user.id,
+        actor_email=user.email,
+        resource_type="auth",
+    )
+    create_notification(
+        db,
+        user_id=user.id,
+        notif_type="security_alert",
+        severity="warning",
+        title="Password changed",
+        message="Your TrustShare password was reset using a recovery OTP.",
+    )
     return {"message": "Password reset successfully. Please log in with your new password."}
 
 

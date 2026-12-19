@@ -12,7 +12,7 @@ export default function HomePage() {
   }, [router]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-400">
+    <div className="min-h-screen flex items-center justify-center bg-neutral-50 text-neutral-500">
       Loading TrustShare...
     </div>
   );

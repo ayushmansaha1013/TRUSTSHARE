@@ -1,34 +1,20 @@
-# Environment secrets
-.env
-.env.*
-!.env.example
-!.env.local.example
+# Python / Backend
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+backend/.env
+backend/encrypted_storage/
+backend/scripts/benchmark_results.json
 
-# Frontend
+# Node / Frontend
 frontend/node_modules/
 frontend/.next/
+frontend/.env.local
+frontend/out/
 
-# Python
-__pycache__/
-*.pyc
-backend/.venv/
-venv/
-
-# System
+# OS / IDE
 .DS_Store
-
-# Python environments and build files
-backend/venv/
-*.egg-info/
-dist/
-build/
-.pytest_cache/
-
-# IDE
+Thumbs.db
 .vscode/
-.idea/
-
-# Local databases
-*.db
-*.sqlite
-*.sqlite3

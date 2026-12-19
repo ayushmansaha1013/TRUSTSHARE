@@ -2,16 +2,38 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Activity, Ban, Share2 } from "lucide-react";
+import { Activity, Ban, FolderLock, Share2 } from "lucide-react";
 import Navbar from "@/components/Navbar";
-import api, { getStoredUser, ShareActivityItem, ShareItem, UserProfile } from "@/lib/api";
+import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import EmptyState from "@/components/ui/EmptyState";
+import Modal from "@/components/ui/Modal";
+import PageHeader from "@/components/ui/PageHeader";
+import { useToast } from "@/components/ui/Toast";
+import api, {
+  getStoredUser,
+  parseDate,
+  ShareActivityItem,
+  ShareItem,
+  timeAgo,
+  timeUntil,
+  UserProfile,
+} from "@/lib/api";
+
+type ShareFilter = "all" | "active" | "inactive";
 
 export default function SharesPage() {
   const router = useRouter();
+  const toast = useToast();
+
   const [user, setUser] = useState<UserProfile | null>(null);
   const [shares, setShares] = useState<ShareItem[]>([]);
-  const [selectedShareId, setSelectedShareId] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<ShareFilter>("all");
+
+  const [activityShare, setActivityShare] = useState<ShareItem | null>(null);
   const [logs, setLogs] = useState<ShareActivityItem[]>([]);
+  const [confirmRevoke, setConfirmRevoke] = useState<ShareItem | null>(null);
 
   const loadShares = useCallback(async () => {
     try {
@@ -19,6 +41,8 @@ export default function SharesPage() {
       setShares(res.data);
     } catch {
       router.push("/login");
+    } finally {
+      setLoading(false);
     }
   }, [router]);
 
@@ -31,132 +55,190 @@ export default function SharesPage() {
     loadShares();
   }, [loadShares, router]);
 
-  const handleRevoke = async (shareId: number) => {
-    await api.delete(`/api/shares/${shareId}`);
+  const isShareInactive = (s: ShareItem) =>
+    s.is_revoked ||
+    Boolean(s.expires_at && parseDate(s.expires_at) < new Date()) ||
+    Boolean(s.max_downloads !== null && s.download_count >= s.max_downloads);
+
+  const filteredShares = shares.filter((s) => {
+    if (filter === "active") return !isShareInactive(s);
+    if (filter === "inactive") return isShareInactive(s);
+    return true;
+  });
+
+  const handleConfirmRevoke = async () => {
+    if (!confirmRevoke) return;
+    await api.delete(`/api/shares/${confirmRevoke.id}`);
+    toast.info("Share link revoked immediately.");
     loadShares();
-    if (selectedShareId === shareId) {
-      viewActivity(shareId);
-    }
   };
 
-  const viewActivity = async (shareId: number) => {
-    setSelectedShareId(shareId);
-    const res = await api.get<ShareActivityItem[]>(`/api/shares/${shareId}/activity`);
+  const openActivity = async (share: ShareItem) => {
+    setActivityShare(share);
+    const res = await api.get<ShareActivityItem[]>(`/api/shares/${share.id}/activity`);
     setLogs(res.data);
   };
 
   const getBadge = (s: ShareItem) => {
-    if (s.is_revoked) return <span className="px-2 py-0.5 rounded text-xs bg-rose-500/15 text-rose-300">Revoked</span>;
-    if (s.expires_at && new Date(s.expires_at) < new Date())
-      return <span className="px-2 py-0.5 rounded text-xs bg-amber-500/15 text-amber-300">Expired</span>;
+    if (s.is_revoked)
+      return <span className="px-2.5 py-0.5 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200">Revoked</span>;
+    if (s.expires_at && parseDate(s.expires_at) < new Date())
+      return <span className="px-2.5 py-0.5 rounded-md text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200">Expired</span>;
     if (s.max_downloads !== null && s.download_count >= s.max_downloads)
-      return <span className="px-2 py-0.5 rounded text-xs bg-amber-500/15 text-amber-300">Limit Reached</span>;
-    return <span className="px-2 py-0.5 rounded text-xs bg-emerald-500/15 text-emerald-300">Active</span>;
+      return <span className="px-2.5 py-0.5 rounded-md text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200">Limit reached</span>;
+    return <span className="px-2.5 py-0.5 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">Active</span>;
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen bg-[#f6f6f7] text-neutral-900">
       <Navbar user={user} />
 
-      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
-        <div className="flex items-center gap-3">
-          <Share2 className="w-6 h-6 text-indigo-400" />
-          <div>
-            <h1 className="text-xl font-bold text-white">Shared Links & Activity Monitoring</h1>
-            <p className="text-xs text-slate-400">
-              Manage permissions, download limits, revocation, and inspect access audit logs.
-            </p>
-          </div>
+      <main className="max-w-7xl mx-auto px-4 py-6">
+        <PageHeader
+          title="Shared Links"
+          subtitle="Track recipient access, limits, and revoke links anytime."
+        />
+
+        {/* Filter Chips */}
+        <div className="flex items-center gap-2 mb-4">
+          {(
+            [
+              { id: "all", label: "All" },
+              { id: "active", label: "Active" },
+              { id: "inactive", label: "Expired / Revoked" },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              onClick={() => setFilter(f.id)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                filter === f.id
+                  ? "bg-neutral-900 text-white font-semibold"
+                  : "bg-white border border-neutral-200 text-neutral-700 hover:text-neutral-900"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
         </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-950/60 text-xs uppercase text-slate-400 border-b border-slate-800">
-              <tr>
-                <th className="px-4 py-3">File / Label</th>
-                <th className="px-4 py-3">Permission</th>
-                <th className="px-4 py-3">Access Level</th>
-                <th className="px-4 py-3">Downloads</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800">
-              {shares.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
-                    No share links created yet. Create one from the Vault dashboard.
-                  </td>
-                </tr>
-              ) : (
-                shares.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-800/30">
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-white">{s.file_name || `File #${s.file_id}`}</div>
-                      {s.label && <div className="text-xs text-slate-400">{s.label}</div>}
-                    </td>
-                    <td className="px-4 py-3 capitalize text-slate-300">{s.permission}</td>
-                    <td className="px-4 py-3 text-slate-300">
+        <div className="card overflow-hidden">
+          {loading ? (
+            <div className="p-5 space-y-3">
+              <div className="h-14 skeleton" />
+              <div className="h-14 skeleton" />
+              <div className="h-14 skeleton" />
+            </div>
+          ) : filteredShares.length === 0 ? (
+            <EmptyState
+              icon={<Share2 className="w-7 h-7" />}
+              title={shares.length === 0 ? "No shared links yet" : "No links in this filter"}
+              text="Create a secure, expiring share link from any file in your vault."
+              action={
+                shares.length === 0 ? (
+                  <Button icon={<FolderLock className="w-4 h-4" />} onClick={() => router.push("/dashboard")}>
+                    Go to Files
+                  </Button>
+                ) : (
+                  <Button variant="secondary" onClick={() => setFilter("all")}>
+                    Show all links
+                  </Button>
+                )
+              }
+            />
+          ) : (
+            <div className="divide-y divide-neutral-200">
+              {filteredShares.map((s) => (
+                <div
+                  key={s.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-neutral-50 transition"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium text-neutral-900 truncate">
+                        {s.file_name || `File #${s.file_id}`}
+                      </span>
+                      {getBadge(s)}
+                      <span className="px-2 py-0.5 rounded text-[11px] bg-neutral-100 text-neutral-700 capitalize">
+                        {s.permission}
+                      </span>
+                    </div>
+                    <div className="text-xs text-neutral-500">
                       {s.access_level}
                       {s.allowed_email ? ` (${s.allowed_email})` : ""}
-                      {s.has_password ? " • Password" : ""}
-                    </td>
-                    <td className="px-4 py-3 text-slate-300">
-                      {s.download_count} / {s.max_downloads ?? "∞"}
-                    </td>
-                    <td className="px-4 py-3">{getBadge(s)}</td>
-                    <td className="px-4 py-3 text-right space-x-2">
-                      <button
-                        onClick={() => viewActivity(s.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
-                      >
-                        <Activity className="w-3.5 h-3.5" /> Activity
-                      </button>
-                      {!s.is_revoked && (
-                        <button
-                          onClick={() => handleRevoke(s.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-xs text-rose-300"
-                        >
-                          <Ban className="w-3.5 h-3.5" /> Revoke
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {selectedShareId !== null && (
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-white">
-              Share Activity Log (Link #{selectedShareId})
-            </h2>
-            {logs.length === 0 ? (
-              <p className="text-xs text-slate-400">No access attempts recorded for this link yet.</p>
-            ) : (
-              <div className="space-y-2">
-                {logs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-mono">
-                        {log.action}
-                      </span>
-                      <span className="text-slate-300">{log.actor_email || "Anonymous visitor"}</span>
-                      <span className="text-slate-500">IP: {log.ip_address || "unknown"}</span>
+                      {s.has_password ? " • Password protected" : ""}
+                      {" • "}
+                      Downloads: {s.download_count} / {s.max_downloads ?? "∞"}
+                      {s.expires_at ? ` • Expires ${timeUntil(s.expires_at)}` : " • No expiry"}
                     </div>
-                    <span className="text-slate-500">{new Date(log.created_at).toLocaleString()}</span>
                   </div>
-                ))}
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={<Activity className="w-3.5 h-3.5" />}
+                      onClick={() => openActivity(s)}
+                    >
+                      Activity
+                    </Button>
+                    {!s.is_revoked && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        icon={<Ban className="w-3.5 h-3.5" />}
+                        onClick={() => setConfirmRevoke(s)}
+                      >
+                        Revoke
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* Activity Timeline Modal */}
+      <Modal
+        open={Boolean(activityShare)}
+        onClose={() => setActivityShare(null)}
+        title={`Share Activity — ${activityShare?.file_name || ""}`}
+        maxWidth="lg"
+      >
+        {logs.length === 0 ? (
+          <p className="text-sm text-neutral-500 py-4 text-center">No visitor activity recorded yet.</p>
+        ) : (
+          <div className="max-h-80 overflow-y-auto space-y-2">
+            {logs.map((log) => (
+              <div
+                key={log.id}
+                className="p-3 rounded-xl bg-neutral-50 border border-neutral-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-800 border border-neutral-200 font-mono">
+                    {log.action}
+                  </span>
+                  <span className="text-neutral-800">{log.actor_email || "Anonymous visitor"}</span>
+                  <span className="text-neutral-500 font-mono">IP {log.ip_address || "unknown"}</span>
+                </div>
+                <span className="text-neutral-500">{timeAgo(log.created_at)}</span>
               </div>
-            )}
+            ))}
           </div>
         )}
-      </main>
+      </Modal>
+
+      {/* Revoke Confirmation */}
+      <ConfirmDialog
+        open={Boolean(confirmRevoke)}
+        onClose={() => setConfirmRevoke(null)}
+        title="Revoke share link?"
+        message={`Anyone trying to open this link for "${confirmRevoke?.file_name || ""}" will be blocked immediately.`}
+        confirmLabel="Revoke Link"
+        onConfirm={handleConfirmRevoke}
+      />
     </div>
   );
 }

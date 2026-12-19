@@ -1,3 +1,4 @@
+import certifi
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
@@ -9,6 +10,8 @@ is_sqlite = settings.DATABASE_URL.startswith("sqlite")
 engine_kwargs: dict = {"pool_pre_ping": True}
 if is_sqlite:
     engine_kwargs["connect_args"] = {"check_same_thread": False}
+elif settings.DB_SSL:
+    engine_kwargs["connect_args"] = {"ssl": {"ca": certifi.where()}}
 
 engine = create_engine(settings.DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

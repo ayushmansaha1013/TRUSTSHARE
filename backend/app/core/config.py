@@ -5,6 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     APP_NAME: str = "TrustShare API"
     DATABASE_URL: str = "sqlite:///./trustshare.db"
+    DB_SSL: bool = False
 
     JWT_SECRET_KEY: str = "dev-jwt-secret-key-trustshare-change-in-prod-9f4e2a"
     JWT_ALGORITHM: str = "HS256"
@@ -22,10 +23,22 @@ class Settings(BaseSettings):
 
     MAX_UPLOAD_SIZE_BYTES: int = 25 * 1024 * 1024  # 25 MB
     FRONTEND_URL: str = "http://localhost:3000"
+    CORS_ORIGINS: str = ""
 
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/auth/oauth/google/callback"
+
+    # Gateway rate limiting (requests per minute per IP)
+    RATE_LIMIT_PER_MINUTE: int = 240
+
+    # External Services (optional real keys; falls back to local queue/simulation)
+    SENDGRID_API_KEY: str = ""
+    SENDGRID_FROM_EMAIL: str = "noreply@trustshare.local"
+    FCM_SERVER_KEY: str = ""
+    TURNSTILE_SECRET_KEY: str = ""
+    TURNSTILE_SITE_KEY: str = ""
+    CAPTCHA_ENABLED: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

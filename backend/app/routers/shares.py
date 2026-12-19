@@ -1,14 +1,21 @@
-import io
 import secrets
 from datetime import datetime, timedelta, timezone
 
 from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.crypto import decrypt_file_bytes
+from app.core.monitoring import (
+    check_bulk_download_spike,
+    check_share_probing,
+    create_notification,
+    get_client_ip,
+    record_audit_log,
+)
 from app.core.security import get_current_user, get_optional_user, hash_password, sha256_hex, verify_password
 from app.core.storage import get_storage_backend
 from app.db.database import get_db
@@ -37,17 +44,42 @@ def _log_share_activity(
     actor_email: str | None = None,
     details: dict | None = None,
 ) -> None:
+    ip = get_client_ip(request)
     log = ShareActivityLog(
         share_link_id=share_link.id,
         file_id=share_link.file_id,
         actor_email=actor_email,
         action=action,
-        ip_address=request.client.host if request.client else None,
+        ip_address=ip,
         user_agent=(request.headers.get("user-agent") or "")[:255],
         details=details,
     )
     db.add(log)
     db.commit()
+
+    if action.startswith("denied_"):
+        record_audit_log(
+            db,
+            action="SHARE_DENIED",
+            status="blocked",
+            request=request,
+            user_id=share_link.created_by,
+            actor_email=actor_email,
+            resource_type="share",
+            resource_id=share_link.id,
+            details={"reason": action, **(details or {})},
+        )
+        check_share_probing(db, share_link, ip, actor_email, request)
+        if action in ("denied_password", "denied_auth"):
+            fname = share_link.file.original_name if share_link.file else f"File #{share_link.file_id}"
+            create_notification(
+                db,
+                user_id=share_link.created_by,
+                notif_type="security_alert",
+                severity="warning",
+                title="Unauthorized share access attempt",
+                message=f"Access denied ({action}) on '{fname}' from IP {ip or 'unknown'}.",
+            )
 
 
 def _share_status(share: ShareLink) -> str:
@@ -81,6 +113,7 @@ def _to_share_out(share: ShareLink) -> ShareOut:
 @router.post("", response_model=ShareCreatedOut, status_code=status.HTTP_201_CREATED)
 def create_share_link(
     payload: ShareCreate,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -122,6 +155,26 @@ def create_share_link(
     db.commit()
     db.refresh(share)
 
+    record_audit_log(
+        db,
+        action="SHARE_CREATED",
+        status="success",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="share",
+        resource_id=share.id,
+        details={"file": file_record.original_name, "access_level": share.access_level},
+    )
+    create_notification(
+        db,
+        user_id=current_user.id,
+        notif_type="share",
+        severity="info",
+        title="Share link created",
+        message=f"Created {share.permission} link ({share.access_level}) for '{file_record.original_name}'.",
+    )
+
     base_out = _to_share_out(share)
     return ShareCreatedOut(
         **base_out.model_dump(),
@@ -162,6 +215,16 @@ def revoke_share(
     share.is_revoked = True
     db.commit()
     _log_share_activity(db, share, "revoked", request, actor_email=current_user.email)
+    record_audit_log(
+        db,
+        action="SHARE_REVOKED",
+        status="success",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="share",
+        resource_id=share.id,
+    )
     return {"message": "Share link revoked."}
 
 
@@ -288,6 +351,7 @@ def access_public_share(
             ver.file_nonce,
             ver.wrap_nonce,
             associated_data=aad,
+            key_version=ver.key_version,
         )
     except InvalidTag as exc:
         raise HTTPException(
@@ -295,7 +359,22 @@ def access_public_share(
             detail="Integrity check failed on encrypted file.",
         ) from exc
 
-    share.download_count += 1
+    # Atomic increment to prevent race conditions exceeding max_downloads
+    cond = [ShareLink.id == share.id]
+    if share.max_downloads is not None:
+        cond.append(ShareLink.download_count < share.max_downloads)
+    upd = db.execute(
+        update(ShareLink)
+        .where(*cond)
+        .values(download_count=ShareLink.download_count + 1)
+    )
+    if upd.rowcount == 0:
+        db.rollback()
+        _log_share_activity(db, share, "denied_limit", request, actor_email=actor_email)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Maximum download limit reached for this link.",
+        )
     db.commit()
 
     action = "view" if share.permission == "view" else "download"
@@ -307,10 +386,32 @@ def access_public_share(
         actor_email=actor_email,
         details={"version": ver.version_num},
     )
+    record_audit_log(
+        db,
+        action="SHARE_ACCESSED",
+        status="success",
+        request=request,
+        user_id=share.created_by,
+        actor_email=actor_email or "anonymous",
+        resource_type="share",
+        resource_id=share.id,
+        details={"file": file_record.original_name, "mode": action},
+    )
+    create_notification(
+        db,
+        user_id=share.created_by,
+        notif_type="download",
+        severity="info",
+        title=f"Shared file {action}ed",
+        message=f"'{file_record.original_name}' was {action}ed by {actor_email or 'an external visitor'}.",
+    )
+    ip = get_client_ip(request)
+    check_bulk_download_spike(db, share.created_by, actor_email, ip, request)
 
     disposition = "inline" if share.permission == "view" else "attachment"
     headers = {
         "Content-Disposition": f'{disposition}; filename="{file_record.original_name}"',
         "X-Content-Type-Options": "nosniff",
+        "Content-Length": str(len(plaintext)),
     }
-    return StreamingResponse(io.BytesIO(plaintext), media_type=file_record.mime_type, headers=headers)
+    return Response(content=plaintext, media_type=file_record.mime_type, headers=headers)

@@ -1,15 +1,15 @@
-import io
 import re
 import uuid
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.crypto import decrypt_file_bytes, encrypt_file_bytes
+from app.core.monitoring import check_bulk_download_spike, ensure_active_key, get_client_ip, record_audit_log
 from app.core.security import get_current_user
 from app.core.storage import get_storage_backend
 from app.db.database import get_db
@@ -46,12 +46,14 @@ def _save_encrypted_version(
     raw_bytes: bytes,
     db: Session,
 ) -> FileVersion:
-    settings = get_settings()
+    active_key = ensure_active_key(db)
     storage = get_storage_backend()
     aad = f"file:{file_record.id}:v:{version_num}".encode("utf-8")
 
     ciphertext, wrapped_dek, file_nonce, wrap_nonce, sha256_digest = encrypt_file_bytes(
-        raw_bytes, associated_data=aad
+        raw_bytes,
+        associated_data=aad,
+        key_version=active_key.version_label,
     )
     storage_key = f"{uuid.uuid4().hex}.enc"
     storage.save(storage_key, ciphertext)
@@ -65,7 +67,7 @@ def _save_encrypted_version(
         wrapped_dek=wrapped_dek,
         file_nonce=file_nonce,
         wrap_nonce=wrap_nonce,
-        key_version=settings.KEY_VERSION,
+        key_version=active_key.version_label,
     )
     db.add(version)
     return version
@@ -73,6 +75,7 @@ def _save_encrypted_version(
 
 @router.post("/upload", response_model=FileDetailOut, status_code=status.HTTP_201_CREATED)
 async def upload_file(
+    request: Request,
     uploaded_file: UploadFile = File(...),
     folder_id: int | None = Form(default=None),
     category: str | None = Form(default=None),
@@ -81,6 +84,11 @@ async def upload_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.role == "guest":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Guest accounts are read-only and cannot upload files.",
+        )
     settings = get_settings()
     if folder_id is not None:
         folder = (
@@ -125,6 +133,17 @@ async def upload_file(
         raise
 
     db.refresh(file_record)
+    record_audit_log(
+        db,
+        action="FILE_UPLOAD",
+        status="success",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="file",
+        resource_id=file_record.id,
+        details={"filename": file_record.original_name, "size_bytes": file_record.size_bytes},
+    )
     return file_record
 
 
@@ -220,10 +239,16 @@ def update_file_metadata(
 @router.post("/{file_id}/versions", response_model=FileDetailOut, status_code=status.HTTP_201_CREATED)
 async def upload_new_version(
     file_id: int,
+    request: Request,
     uploaded_file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.role == "guest":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Guest accounts are read-only and cannot upload files.",
+        )
     settings = get_settings()
     file_record = (
         db.query(FileRecord)
@@ -256,6 +281,17 @@ async def upload_new_version(
         raise
 
     db.refresh(file_record)
+    record_audit_log(
+        db,
+        action="FILE_VERSION_UPLOAD",
+        status="success",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="file",
+        resource_id=file_record.id,
+        details={"filename": file_record.original_name, "version": next_version},
+    )
     return file_record
 
 
@@ -278,6 +314,7 @@ def list_file_versions(
 @router.get("/{file_id}/download")
 def download_file(
     file_id: int,
+    request: Request,
     version: int | None = Query(default=None, ge=1),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -310,6 +347,7 @@ def download_file(
             ver.file_nonce,
             ver.wrap_nonce,
             associated_data=aad,
+            key_version=ver.key_version,
         )
     except InvalidTag as exc:
         raise HTTPException(
@@ -317,16 +355,32 @@ def download_file(
             detail="Integrity check failed: encrypted file data has been tampered with.",
         ) from exc
 
+    record_audit_log(
+        db,
+        action="FILE_DOWNLOAD",
+        status="success",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="file",
+        resource_id=file_record.id,
+        details={"filename": file_record.original_name, "version": ver.version_num},
+    )
+    ip = get_client_ip(request)
+    check_bulk_download_spike(db, current_user.id, current_user.email, ip, request)
+
     headers = {
         "Content-Disposition": f'attachment; filename="{file_record.original_name}"',
         "X-Content-Type-Options": "nosniff",
+        "Content-Length": str(len(plaintext)),
     }
-    return StreamingResponse(io.BytesIO(plaintext), media_type=file_record.mime_type, headers=headers)
+    return Response(content=plaintext, media_type=file_record.mime_type, headers=headers)
 
 
 @router.delete("/{file_id}")
 def delete_file(
     file_id: int,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -338,10 +392,22 @@ def delete_file(
     if not file_record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
 
+    filename = file_record.original_name
     storage = get_storage_backend()
     for ver in file_record.versions:
         storage.delete(ver.storage_key)
 
     db.delete(file_record)
     db.commit()
+    record_audit_log(
+        db,
+        action="FILE_DELETE",
+        status="success",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="file",
+        resource_id=file_id,
+        details={"filename": filename},
+    )
     return {"message": "File and all encrypted versions deleted."}

@@ -2,13 +2,20 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { getStoredUser } from "@/lib/api";
+import { getHomeRoute } from "@/lib/roles";
 
 export default function HomePage() {
   const router = useRouter();
 
   useEffect(() => {
     const token = localStorage.getItem("ts_access_token");
-    router.replace(token ? "/dashboard" : "/login");
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+    const user = getStoredUser();
+    router.replace(getHomeRoute(user?.role));
   }, [router]);
 
   return (

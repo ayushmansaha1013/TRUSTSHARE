@@ -105,6 +105,7 @@ export default function TeamsPage() {
   }, [selectedOrgId, loadOrgDetails]);
 
   const selectedOrg = orgs.find((o) => o.id === selectedOrgId) || null;
+  const canCreateOrg = user?.role === "organization" || user?.role === "admin";
   const canManageTeam =
     user?.role === "admin" || selectedOrg?.my_role === "owner" || selectedOrg?.my_role === "admin";
   const isGuest = user?.role === "guest";
@@ -210,10 +211,14 @@ export default function TeamsPage() {
 
       <main className="max-w-7xl mx-auto px-4 py-6">
         <PageHeader
-          title="Teams & Organizations"
-          subtitle="Collaborate securely with individuals, team members, and external guests."
+          title={user?.role === "organization" ? "Organization Workspaces" : user?.role === "admin" ? "All Organizations" : "Invited Teams"}
+          subtitle={
+            canCreateOrg
+              ? "Create workspaces, assign member/guest roles, and share encrypted team documents."
+              : "Collaborate inside teams you have been invited to."
+          }
           action={
-            !isGuest && (
+            canCreateOrg && (
               <Button icon={<Plus className="w-4 h-4" />} onClick={() => setShowCreate(true)}>
                 New Team
               </Button>
@@ -223,7 +228,13 @@ export default function TeamsPage() {
 
         {isGuest && (
           <div className="mb-5 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-            You are signed in as a <strong>Guest / External User</strong>. You can view and download files shared with your teams, but cannot create organizations or upload files.
+            You are signed in as an <strong>External User</strong>. You can view and download files shared with your teams, but cannot create organizations or upload files.
+          </div>
+        )}
+
+        {user?.role === "user" && (
+          <div className="mb-5 p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs">
+            You are signed in as an <strong>Individual User</strong>. Join workspaces invited by an Organization account, or register an Organization account to create new teams.
           </div>
         )}
 
@@ -238,12 +249,12 @@ export default function TeamsPage() {
               icon={<Users className="w-7 h-7" />}
               title="No teams yet"
               text={
-                isGuest
-                  ? "Ask a team owner or admin to invite your email address."
+                !canCreateOrg
+                  ? "Ask an Organization or Admin account to invite your email address."
                   : "Create your first team or organization to share encrypted files with members and guests."
               }
               action={
-                !isGuest && (
+                canCreateOrg && (
                   <Button icon={<Plus className="w-4 h-4" />} onClick={() => setShowCreate(true)}>
                     Create your first team
                   </Button>

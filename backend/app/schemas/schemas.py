@@ -9,7 +9,8 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(..., min_length=2, max_length=120)
     password: str = Field(..., min_length=8, max_length=72)
-    account_type: Literal["user", "guest"] = "user"
+    account_type: Literal["user", "organization", "guest"] = "user"
+    organization_name: str | None = Field(default=None, max_length=120)
     captcha_token: str | None = None
     captcha_answer: str | None = None
 
@@ -17,6 +18,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=72)
+    expected_role: Literal["admin", "organization", "user", "guest"] | None = None
     mfa_code: str | None = Field(default=None, max_length=10)
     captcha_token: str | None = None
     captcha_answer: str | None = None
@@ -366,7 +368,26 @@ class OrgOut(BaseModel):
 
 # --- Admin, Anomaly Detection, External Services & Event Bus ---
 class AdminRoleUpdate(BaseModel):
-    role: Literal["admin", "user", "guest"]
+    role: Literal["admin", "organization", "user", "guest"]
+
+
+class ReceivedShareOut(BaseModel):
+    id: int
+    file_id: int
+    file_name: str
+    mime_type: str
+    size_bytes: int
+    category: str
+    shared_by_email: str | None = None
+    shared_by_name: str | None = None
+    label: str | None = None
+    permission: str
+    has_password: bool
+    expires_at: datetime | None = None
+    max_downloads: int | None = None
+    download_count: int
+    status: str
+    created_at: datetime
 
 
 class AnomalyScoreOut(BaseModel):

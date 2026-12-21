@@ -37,7 +37,7 @@ def admin_overview(
 ):
     settings = get_settings()
     users = db.query(User).all()
-    role_counts = {"admin": 0, "user": 0, "guest": 0}
+    role_counts = {"admin": 0, "organization": 0, "user": 0, "guest": 0}
     for u in users:
         role_counts[u.role] = role_counts.get(u.role, 0) + 1
 

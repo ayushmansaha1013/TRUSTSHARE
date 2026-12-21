@@ -207,6 +207,11 @@ def update_file_metadata(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.role == "guest":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="External / Guest accounts are read-only.",
+        )
     file_record = (
         db.query(FileRecord)
         .filter(FileRecord.id == file_id, FileRecord.owner_id == current_user.id)
@@ -384,6 +389,11 @@ def delete_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.role == "guest":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="External / Guest accounts are read-only.",
+        )
     file_record = (
         db.query(FileRecord)
         .filter(FileRecord.id == file_id, FileRecord.owner_id == current_user.id)

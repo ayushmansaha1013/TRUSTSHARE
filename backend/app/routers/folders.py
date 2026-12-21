@@ -28,6 +28,11 @@ def create_folder(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.role == "guest":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="External / Guest accounts are read-only and cannot create folders.",
+        )
     if payload.parent_id is not None:
         parent = (
             db.query(Folder)
@@ -55,6 +60,11 @@ def update_folder(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.role == "guest":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="External / Guest accounts are read-only.",
+        )
     folder = (
         db.query(Folder)
         .filter(Folder.id == folder_id, Folder.owner_id == current_user.id)
@@ -88,6 +98,11 @@ def delete_folder(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if current_user.role == "guest":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="External / Guest accounts are read-only.",
+        )
     folder = (
         db.query(Folder)
         .filter(Folder.id == folder_id, Folder.owner_id == current_user.id)

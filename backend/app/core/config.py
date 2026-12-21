@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     TURNSTILE_SITE_KEY: str = ""
     CAPTCHA_ENABLED: bool = False
 
+    # Demo accounts seeding (4 role-based accounts for instant portal login)
+    SEED_DEMO_USERS: bool = True
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 

@@ -125,7 +125,10 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const handleChangeUserRole = async (target: UserProfile, role: "admin" | "user" | "guest") => {
+  const handleChangeUserRole = async (
+    target: UserProfile,
+    role: "admin" | "organization" | "user" | "guest"
+  ) => {
     try {
       await api.patch(`/api/admin/users/${target.id}/role`, { role });
       toast.success(`Updated ${target.email} to ${role}.`);
@@ -201,8 +204,8 @@ export default function AdminDashboardPage() {
               </div>
               <div className="text-2xl font-bold text-neutral-900">{overview.users_total}</div>
               <div className="text-xs text-neutral-500">
-                {overview.users_by_role.admin || 0} admin • {overview.users_by_role.user || 0} user •{" "}
-                {overview.users_by_role.guest || 0} guest
+                {overview.users_by_role.admin || 0} admin • {overview.users_by_role.organization || 0} org •{" "}
+                {overview.users_by_role.user || 0} user • {overview.users_by_role.guest || 0} external
               </div>
             </div>
             <div className="card p-4 space-y-1">
@@ -308,10 +311,16 @@ export default function AdminDashboardPage() {
                     <td className="px-4 py-3">
                       <select
                         value={u.role}
-                        onChange={(e) => handleChangeUserRole(u, e.target.value as "admin" | "user" | "guest")}
+                        onChange={(e) =>
+                          handleChangeUserRole(
+                            u,
+                            e.target.value as "admin" | "organization" | "user" | "guest"
+                          )
+                        }
                         className="h-8 px-2 rounded-lg bg-neutral-50 border border-neutral-200 text-xs text-neutral-800"
                       >
                         <option value="admin">admin</option>
+                        <option value="organization">organization</option>
                         <option value="user">user (individual)</option>
                         <option value="guest">guest (external)</option>
                       </select>

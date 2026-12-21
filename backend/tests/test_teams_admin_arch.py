@@ -6,6 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import get_settings
+from app.core.demo_seed import DEMO_PASSWORD, seed_demo_data
 from app.db.database import Base, get_db
 from app.main import app
 
@@ -20,6 +21,7 @@ def arch_env(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCAL_STORAGE_DIR", str(storage_dir))
     monkeypatch.setenv("STORAGE_BACKEND", "local")
     monkeypatch.setenv("CAPTCHA_ENABLED", "false")
+    monkeypatch.setenv("SEED_DEMO_USERS", "false")
     get_settings.cache_clear()
 
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
@@ -35,7 +37,7 @@ def arch_env(tmp_path, monkeypatch):
 
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as client:
-        yield client, monkeypatch
+        yield client, monkeypatch, TestingSessionLocal
 
     app.dependency_overrides.clear()
     engine.dispose()
@@ -58,7 +60,7 @@ def _register(client: TestClient, email: str, account_type: str = "user") -> tup
 
 
 def test_teams_guest_and_admin_dashboard(arch_env):
-    client, _ = arch_env
+    client, _, _ = arch_env
 
     # 1. No admin exists yet -> one-time bootstrap works
     assert client.get("/api/auth/has-admin").json()["has_admin"] is False
@@ -144,7 +146,7 @@ def test_teams_guest_and_admin_dashboard(arch_env):
 
 
 def test_rate_limit_headers_metrics_anomaly_and_captcha(arch_env):
-    client, monkeypatch = arch_env
+    client, monkeypatch, _ = arch_env
 
     # 1. Rate-limit headers & Prometheus metrics
     health = client.get("/api/health")
@@ -202,3 +204,91 @@ def test_rate_limit_headers_metrics_anomaly_and_captcha(arch_env):
     assert anom.status_code == 200
     assert len(anom.json()) >= 1
     assert anom.json()[0]["risk_score"] > 0
+
+
+def test_four_roles_portal_guards_and_demo_seed(arch_env):
+    client, _, SessionCls = arch_env
+
+    # 1. Demo seeding is idempotent and populates all 4 roles + sample org + shared doc
+    db = SessionCls()
+    try:
+        res1 = seed_demo_data(db)
+        res2 = seed_demo_data(db)
+        assert res1["total_demo_users"] == 4
+        assert res2["created_users"] == 0
+    finally:
+        db.close()
+
+    # 2. Wrong-portal login (expected_role mismatch) is rejected with 403
+    mismatch = client.post(
+        "/api/auth/login",
+        json={"email": "external@trustshare.app", "password": DEMO_PASSWORD, "expected_role": "admin"},
+    )
+    assert mismatch.status_code == 403
+
+    # 3. Valid login for all 4 roles succeeds
+    tokens = {}
+    for email, role in (
+        ("admin@trustshare.app", "admin"),
+        ("org@trustshare.app", "organization"),
+        ("individual@trustshare.app", "user"),
+        ("external@trustshare.app", "guest"),
+    ):
+        resp = client.post(
+            "/api/auth/login",
+            json={"email": email, "password": DEMO_PASSWORD, "expected_role": role},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["user"]["role"] == role
+        tokens[role] = {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+    # 4. Individual user cannot create new organizations (only org/admin can)
+    assert client.post("/api/teams", json={"name": "Nope Org"}, headers=tokens["user"]).status_code == 403
+    assert client.post("/api/teams", json={"name": "Valid Org"}, headers=tokens["organization"]).status_code == 201
+
+    # 5. External user is read-only for folders/files/shares, but can read & download received shares
+    assert client.post("/api/folders", json={"name": "Nope"}, headers=tokens["guest"]).status_code == 403
+    assert (
+        client.post(
+            "/api/shares",
+            json={"file_id": 1, "permission": "download", "access_level": "public"},
+            headers=tokens["guest"],
+        ).status_code
+        == 403
+    )
+
+    received = client.get("/api/shares/received", headers=tokens["guest"])
+    assert received.status_code == 200
+    assert len(received.json()) >= 1
+    share_id = received.json()[0]["id"]
+
+    dl = client.post(f"/api/shares/received/{share_id}/access", json={}, headers=tokens["guest"])
+    assert dl.status_code == 200
+    assert b"AES-256-GCM" in dl.content
+
+    # 6. Admin overview counts all 4 roles
+    ov = client.get("/api/admin/overview", headers=tokens["admin"])
+    assert ov.status_code == 200
+    by_role = ov.json()["users_by_role"]
+    assert by_role["admin"] >= 1
+    assert by_role["organization"] >= 1
+    assert by_role["user"] >= 1
+    assert by_role["guest"] >= 1
+
+    # 7. Organization registration auto-creates workspace
+    org_reg = client.post(
+        "/api/auth/register",
+        json={
+            "email": "newco@example.com",
+            "full_name": "NewCo Admin",
+            "password": "StrongPass123!",
+            "account_type": "organization",
+            "organization_name": "NewCo Labs",
+        },
+    )
+    assert org_reg.status_code == 201
+    assert org_reg.json()["user"]["role"] == "organization"
+    newco_headers = {"Authorization": f"Bearer {org_reg.json()['access_token']}"}
+    my_orgs = client.get("/api/teams", headers=newco_headers)
+    assert my_orgs.status_code == 200
+    assert any(o["name"] == "NewCo Labs" for o in my_orgs.json())

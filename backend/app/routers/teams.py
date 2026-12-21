@@ -69,6 +69,18 @@ def _to_org_out(db: Session, org: Organization, my_role: str) -> OrgOut:
 
 @router.get("", response_model=list[OrgOut])
 def list_my_orgs(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if current_user.role == "admin":
+        all_orgs = db.query(Organization).order_by(Organization.created_at.desc()).all()
+        out = []
+        for org in all_orgs:
+            member = (
+                db.query(OrganizationMember)
+                .filter(OrganizationMember.org_id == org.id, OrganizationMember.user_id == current_user.id)
+                .first()
+            )
+            out.append(_to_org_out(db, org, member.role if member else "admin"))
+        return out
+
     memberships = (
         db.query(OrganizationMember)
         .filter(OrganizationMember.user_id == current_user.id)
@@ -89,10 +101,10 @@ def create_org(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if current_user.role == "guest":
+    if current_user.role not in ("organization", "admin"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Guest accounts cannot create organizations.",
+            detail="Only Organization or Admin accounts can create workspaces.",
         )
 
     org = Organization(

@@ -6,9 +6,11 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
   Bell,
+  Building2,
   CheckCheck,
   ChevronDown,
   FolderLock,
+  Inbox,
   LogOut,
   Menu,
   Settings,
@@ -19,10 +21,18 @@ import {
   X,
 } from "lucide-react";
 import api, { clearAuth, NotificationItem, timeAgo, UserProfile } from "@/lib/api";
+import { getHomeRoute, getRoleMeta } from "@/lib/roles";
 import Dropdown from "@/components/ui/Dropdown";
 
 interface NavbarProps {
   user: UserProfile | null;
+}
+
+interface NavItem {
+  href: string;
+  label: string;
+  icon: React.ReactNode;
+  active: boolean;
 }
 
 export default function Navbar({ user }: NavbarProps) {
@@ -33,6 +43,9 @@ export default function Navbar({ user }: NavbarProps) {
   const [openBell, setOpenBell] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
+
+  const role = user?.role || "user";
+  const roleMeta = getRoleMeta(role);
 
   const loadNotifications = useCallback(async () => {
     if (typeof window === "undefined" || !localStorage.getItem("ts_access_token")) return;
@@ -91,8 +104,42 @@ export default function Navbar({ user }: NavbarProps) {
 
   const isInsightsActive = pathname === "/analytics" || pathname === "/security";
 
+  // Tailored navigation items per role
+  const navItems: NavItem[] = (() => {
+    if (role === "guest") {
+      return [
+        { href: "/shared", label: "Shared With Me", icon: <Inbox className="w-4 h-4" />, active: pathname === "/shared" },
+        { href: "/teams", label: "Invited Teams", icon: <Users className="w-4 h-4" />, active: pathname === "/teams" },
+      ];
+    }
+    if (role === "organization") {
+      return [
+        { href: "/teams", label: "Workspaces", icon: <Building2 className="w-4 h-4" />, active: pathname === "/teams" },
+        { href: "/dashboard", label: "Org Vault", icon: <FolderLock className="w-4 h-4" />, active: pathname === "/dashboard" },
+        { href: "/shares", label: "Sharing", icon: <Share2 className="w-4 h-4" />, active: pathname === "/shares" },
+        { href: "/analytics", label: "Insights", icon: <BarChart3 className="w-4 h-4" />, active: isInsightsActive },
+      ];
+    }
+    if (role === "admin") {
+      return [
+        { href: "/admin", label: "Admin Console", icon: <ShieldAlert className="w-4 h-4" />, active: pathname === "/admin" },
+        { href: "/teams", label: "All Orgs", icon: <Building2 className="w-4 h-4" />, active: pathname === "/teams" },
+        { href: "/security", label: "SIEM & Alerts", icon: <ShieldCheck className="w-4 h-4" />, active: pathname === "/security" },
+        { href: "/analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" />, active: pathname === "/analytics" },
+        { href: "/dashboard", label: "Vault", icon: <FolderLock className="w-4 h-4" />, active: pathname === "/dashboard" },
+      ];
+    }
+    // Individual User
+    return [
+      { href: "/dashboard", label: "My Vault", icon: <FolderLock className="w-4 h-4" />, active: pathname === "/dashboard" },
+      { href: "/teams", label: "Invited Teams", icon: <Users className="w-4 h-4" />, active: pathname === "/teams" },
+      { href: "/shares", label: "Sharing", icon: <Share2 className="w-4 h-4" />, active: pathname === "/shares" },
+      { href: "/analytics", label: "Insights", icon: <BarChart3 className="w-4 h-4" />, active: isInsightsActive },
+    ];
+  })();
+
   const navClass = (active: boolean) =>
-    `flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition ${
+    `flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition whitespace-nowrap ${
       active
         ? "bg-neutral-900 text-white font-semibold"
         : "text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
@@ -108,41 +155,37 @@ export default function Navbar({ user }: NavbarProps) {
   return (
     <header className="border-b border-neutral-200 bg-white/95 backdrop-blur sticky top-0 z-30">
       <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-7">
-          <Link href="/dashboard" className="flex items-center gap-2.5 text-neutral-900 font-bold text-lg tracking-tight">
+        <div className="flex items-center gap-7 min-w-0">
+          <Link
+            href={getHomeRoute(role)}
+            className="flex items-center gap-2.5 text-neutral-900 font-bold text-lg tracking-tight shrink-0"
+          >
             <div className="w-7 h-7 rounded-lg bg-neutral-900 text-white flex items-center justify-center">
               <ShieldCheck className="w-4 h-4" />
             </div>
             <span>TrustShare</span>
           </Link>
 
-          <nav className="hidden md:flex items-center gap-1">
-            <Link href="/dashboard" className={navClass(pathname === "/dashboard")}>
-              <FolderLock className="w-4 h-4" />
-              Files
-            </Link>
-            <Link href="/teams" className={navClass(pathname === "/teams")}>
-              <Users className="w-4 h-4" />
-              Teams
-            </Link>
-            <Link href="/shares" className={navClass(pathname === "/shares")}>
-              <Share2 className="w-4 h-4" />
-              Sharing
-            </Link>
-            <Link href="/analytics" className={navClass(isInsightsActive)}>
-              <BarChart3 className="w-4 h-4" />
-              Insights
-            </Link>
-            {user?.role === "admin" && (
-              <Link href="/admin" className={navClass(pathname === "/admin")}>
-                <ShieldAlert className="w-4 h-4" />
-                Admin
+          <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
+            {navItems.map((item) => (
+              <Link key={item.href} href={item.href} className={navClass(item.active)}>
+                {item.icon}
+                {item.label}
               </Link>
-            )}
+            ))}
           </nav>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 shrink-0">
+          {/* Role Pill */}
+          {user && (
+            <span
+              className={`hidden sm:inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold border tracking-wide ${roleMeta.badgeClass}`}
+            >
+              {roleMeta.badge}
+            </span>
+          )}
+
           {/* Notifications Bell */}
           <div className="relative" ref={bellRef}>
             <button
@@ -212,15 +255,17 @@ export default function Navbar({ user }: NavbarProps) {
                     ))
                   )}
                 </div>
-                <div className="px-4 py-2.5 border-t border-neutral-100 bg-neutral-50 text-center">
-                  <Link
-                    href="/security"
-                    onClick={() => setOpenBell(false)}
-                    className="text-xs font-medium text-neutral-700 hover:text-neutral-900"
-                  >
-                    View all security logs &rarr;
-                  </Link>
-                </div>
+                {role !== "guest" && (
+                  <div className="px-4 py-2.5 border-t border-neutral-100 bg-neutral-50 text-center">
+                    <Link
+                      href="/security"
+                      onClick={() => setOpenBell(false)}
+                      className="text-xs font-medium text-neutral-700 hover:text-neutral-900"
+                    >
+                      View all security logs &rarr;
+                    </Link>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -228,18 +273,16 @@ export default function Navbar({ user }: NavbarProps) {
           {/* Account Avatar Dropdown */}
           <div className="hidden md:block">
             <Dropdown
-              widthClass="w-56"
+              widthClass="w-60"
               header={
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-sm font-medium text-neutral-900 truncate">{user?.full_name || "Account"}</div>
-                    {user?.role && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase bg-neutral-100 text-neutral-700 border border-neutral-200">
-                        {user.role}
-                      </span>
-                    )}
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${roleMeta.badgeClass}`}>
+                      {roleMeta.badge}
+                    </span>
                   </div>
-                  <div className="text-xs text-neutral-500 truncate">{user?.email || ""}</div>
+                  <div className="text-xs text-neutral-500 truncate mt-0.5">{user?.email || ""}</div>
                 </div>
               }
               trigger={() => (
@@ -255,11 +298,15 @@ export default function Navbar({ user }: NavbarProps) {
                 </button>
               )}
               items={[
-                {
-                  label: "Admin dashboard",
-                  icon: <ShieldAlert className="w-4 h-4 text-neutral-500" />,
-                  onSelect: () => router.push("/admin"),
-                },
+                ...(role === "admin"
+                  ? [
+                      {
+                        label: "Admin dashboard",
+                        icon: <ShieldAlert className="w-4 h-4 text-neutral-500" />,
+                        onSelect: () => router.push("/admin"),
+                      },
+                    ]
+                  : []),
                 {
                   label: "Security settings",
                   icon: <Settings className="w-4 h-4 text-neutral-500" />,
@@ -288,27 +335,24 @@ export default function Navbar({ user }: NavbarProps) {
 
       {mobileMenuOpen && (
         <nav className="md:hidden border-t border-neutral-200 bg-white px-4 py-3 flex flex-col gap-1 animate-fade-in">
-          <Link href="/dashboard" onClick={() => setMobileMenuOpen(false)} className={navClass(pathname === "/dashboard")}>
-            <FolderLock className="w-4 h-4" />
-            Files
-          </Link>
-          <Link href="/teams" onClick={() => setMobileMenuOpen(false)} className={navClass(pathname === "/teams")}>
-            <Users className="w-4 h-4" />
-            Teams
-          </Link>
-          <Link href="/shares" onClick={() => setMobileMenuOpen(false)} className={navClass(pathname === "/shares")}>
-            <Share2 className="w-4 h-4" />
-            Sharing
-          </Link>
-          <Link href="/analytics" onClick={() => setMobileMenuOpen(false)} className={navClass(isInsightsActive)}>
-            <BarChart3 className="w-4 h-4" />
-            Insights
-          </Link>
+          <div className="px-2 pb-2 mb-1 border-b border-neutral-100 flex items-center justify-between">
+            <span className="text-xs font-medium text-neutral-700 truncate">{user?.email}</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${roleMeta.badgeClass}`}>
+              {roleMeta.badge}
+            </span>
+          </div>
+          {navItems.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              onClick={() => setMobileMenuOpen(false)}
+              className={navClass(item.active)}
+            >
+              {item.icon}
+              {item.label}
+            </Link>
+          ))}
           <div className="h-px bg-neutral-200 my-1" />
-          <Link href="/admin" onClick={() => setMobileMenuOpen(false)} className={navClass(pathname === "/admin")}>
-            <ShieldAlert className="w-4 h-4" />
-            Admin dashboard
-          </Link>
           <Link href="/settings" onClick={() => setMobileMenuOpen(false)} className={navClass(pathname === "/settings")}>
             <Settings className="w-4 h-4" />
             Security settings

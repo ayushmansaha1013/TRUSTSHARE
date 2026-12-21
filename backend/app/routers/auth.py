@@ -1,6 +1,8 @@
 import base64
 import io
+import re
 import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -32,7 +34,7 @@ from app.core.security import (
     verify_password,
 )
 from app.db.database import get_db
-from app.models.models import PasswordResetToken, User, UserSession
+from app.models.models import Organization, OrganizationMember, PasswordResetToken, User, UserSession
 from app.schemas.schemas import (
     CaptchaChallengeOut,
     ForgotPasswordRequest,
@@ -134,6 +136,23 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         role=payload.account_type,
     )
     db.add(user)
+    db.flush()
+
+    created_org_name = None
+    if payload.account_type == "organization":
+        org_name = (payload.organization_name or "").strip() or f"{user.full_name} Workspace"
+        base_slug = re.sub(r"[^a-z0-9]+", "-", org_name.lower()).strip("-")[:48] or "org"
+        org = Organization(
+            name=org_name,
+            slug=f"{base_slug}-{uuid.uuid4().hex[:6]}",
+            description="Primary organization workspace.",
+            owner_id=user.id,
+        )
+        db.add(org)
+        db.flush()
+        db.add(OrganizationMember(org_id=org.id, user_id=user.id, role="owner"))
+        created_org_name = org.name
+
     db.commit()
     db.refresh(user)
     record_audit_log(
@@ -144,7 +163,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         user_id=user.id,
         actor_email=user.email,
         resource_type="auth",
-        details={"role": user.role},
+        details={"role": user.role, **({"organization": created_org_name} if created_org_name else {})},
     )
     return _issue_session_tokens(user, request, db)
 
@@ -211,6 +230,20 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid MFA verification code.",
             )
+
+    if payload.expected_role and user.role != payload.expected_role:
+        role_labels = {
+            "user": "Individual User",
+            "organization": "Organization",
+            "guest": "External User",
+            "admin": "Admin",
+        }
+        actual_label = role_labels.get(user.role, user.role)
+        expected_label = role_labels.get(payload.expected_role, payload.expected_role)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"This account is registered as {actual_label}, not {expected_label}. Select the {actual_label} portal tab to sign in.",
+        )
 
     record_audit_log(
         db,

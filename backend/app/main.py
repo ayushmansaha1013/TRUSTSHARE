@@ -9,8 +9,9 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.demo_seed import seed_demo_data
 from app.core.monitoring import get_client_ip
-from app.db.database import Base, engine, get_db
+from app.db.database import Base, SessionLocal, engine, get_db
 from app.models.models import AuditLog, FileRecord, Organization, SecurityAlert, ShareLink, User
 from app.routers import admin, analytics, auth, files, folders, monitoring, shares, teams
 
@@ -28,6 +29,14 @@ async def lifespan(_: FastAPI):
             time.sleep(1)
     if last_err is not None:
         raise last_err
+    if get_settings().SEED_DEMO_USERS:
+        db = SessionLocal()
+        try:
+            seed_demo_data(db)
+        except Exception as exc:
+            print(f"[demo_seed] skipped due to error: {exc}")
+        finally:
+            db.close()
     yield
 
 

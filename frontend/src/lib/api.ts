@@ -210,6 +210,25 @@ export interface CaptchaChallenge {
   site_key: string | null;
 }
 
+export interface ReceivedShareItem {
+  id: number;
+  file_id: number;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  category: string;
+  shared_by_email: string | null;
+  shared_by_name: string | null;
+  label: string | null;
+  permission: "view" | "download";
+  has_password: boolean;
+  expires_at: string | null;
+  max_downloads: number | null;
+  download_count: number;
+  status: "active" | "expired" | "revoked" | "limit_reached";
+  created_at: string;
+}
+
 const api = axios.create({
   baseURL: API_BASE_URL,
 });

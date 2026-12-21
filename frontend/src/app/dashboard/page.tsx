@@ -181,7 +181,12 @@ export default function DashboardPage() {
       router.replace("/login");
       return;
     }
-    setUser(getStoredUser());
+    const stored = getStoredUser();
+    if (stored?.role === "guest") {
+      router.replace("/shared");
+      return;
+    }
+    setUser(stored);
     loadData();
   }, [loadData, router]);
 
@@ -529,7 +534,7 @@ export default function DashboardPage() {
           {/* Main Content */}
           <section className="lg:col-span-9 space-y-4">
             {/* Search + Sort + Category Chips */}
-            <div className="card p-4 space-y-3">
+            <div className="card card-3d p-4 space-y-3">
               <div className="flex flex-col sm:flex-row gap-3">
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 text-neutral-500 absolute left-3.5 top-3.5" />
@@ -570,7 +575,7 @@ export default function DashboardPage() {
             </div>
 
             {/* File List */}
-            <div className="card overflow-visible">
+            <div className="card card-3d overflow-visible">
               {loading ? (
                 <div className="p-5 space-y-3">
                   <div className="h-14 skeleton" />

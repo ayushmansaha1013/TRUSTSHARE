@@ -9,8 +9,9 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(..., min_length=2, max_length=120)
     password: str = Field(..., min_length=8, max_length=72)
-    account_type: Literal["user", "organization", "guest"] = "user"
+    account_type: Literal["user", "organization", "guest", "admin"] = "user"
     organization_name: str | None = Field(default=None, max_length=120)
+    admin_code: str | None = Field(default=None, max_length=120)
     captcha_token: str | None = None
     captcha_answer: str | None = None
 

@@ -42,6 +42,8 @@ class Settings(BaseSettings):
 
     # Demo accounts seeding (4 role-based accounts for instant portal login)
     SEED_DEMO_USERS: bool = True
+    # Optional secret required to register as "admin"; set in production env to lock down admin signup
+    ADMIN_SETUP_CODE: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

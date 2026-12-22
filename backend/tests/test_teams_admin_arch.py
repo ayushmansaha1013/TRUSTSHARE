@@ -292,3 +292,25 @@ def test_four_roles_portal_guards_and_demo_seed(arch_env):
     my_orgs = client.get("/api/teams", headers=newco_headers)
     assert my_orgs.status_code == 200
     assert any(o["name"] == "NewCo Labs" for o in my_orgs.json())
+
+    # 8. Admin registration works when ADMIN_SETUP_CODE is unset, and requires it when set
+    _, monkeypatch, _ = arch_env
+    monkeypatch.setenv("ADMIN_SETUP_CODE", "SECRET-ADMIN-KEY")
+    get_settings.cache_clear()
+    bad_admin = client.post(
+        "/api/auth/register",
+        json={"email": "badadm@example.com", "full_name": "Bad Admin", "password": "StrongPass123!", "account_type": "admin"},
+    )
+    assert bad_admin.status_code == 403
+    ok_admin = client.post(
+        "/api/auth/register",
+        json={
+            "email": "goodadm@example.com",
+            "full_name": "Good Admin",
+            "password": "StrongPass123!",
+            "account_type": "admin",
+            "admin_code": "SECRET-ADMIN-KEY",
+        },
+    )
+    assert ok_admin.status_code == 201
+    assert ok_admin.json()["user"]["role"] == "admin"

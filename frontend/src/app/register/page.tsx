@@ -3,18 +3,12 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, Eye, EyeOff, Lock, Mail, ShieldCheck, User } from "lucide-react";
+import { Building2, Eye, EyeOff, KeyRound, Lock, Mail, ShieldCheck, User } from "lucide-react";
 import Button from "@/components/ui/Button";
 import VaultVisual3D from "@/components/VaultVisual3D";
 import { useToast } from "@/components/ui/Toast";
 import api, { apiError, CaptchaChallenge, saveAuth } from "@/lib/api";
-import { getHomeRoute } from "@/lib/roles";
-
-const REGISTER_TYPES: { id: "user" | "organization" | "guest"; label: string; hint: string }[] = [
-  { id: "user", label: "Individual", hint: "Personal encrypted vault, share links, and invited teams." },
-  { id: "organization", label: "Organization", hint: "Create workspaces, invite members/guests, and share team files." },
-  { id: "guest", label: "External", hint: "Read-only portal for files explicitly shared with your email." },
-];
+import { AppRole, getHomeRoute, getRoleMeta, ROLE_LIST } from "@/lib/roles";
 
 function getStrength(pw: string): { label: string; color: string; pct: string } {
   if (!pw) return { label: "", color: "bg-neutral-100", pct: "0%" };
@@ -34,9 +28,10 @@ export default function RegisterPage() {
 
   const [fullName, setFullName] = useState("");
   const [orgName, setOrgName] = useState("");
+  const [adminCode, setAdminCode] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [accountType, setAccountType] = useState<"user" | "organization" | "guest">("user");
+  const [accountType, setAccountType] = useState<AppRole>("user");
   const [captcha, setCaptcha] = useState<CaptchaChallenge | null>(null);
   const [captchaAnswer, setCaptchaAnswer] = useState("");
   const [showPw, setShowPw] = useState(false);
@@ -51,7 +46,7 @@ export default function RegisterPage() {
   }, []);
 
   const strength = getStrength(password);
-  const activeType = REGISTER_TYPES.find((t) => t.id === accountType) || REGISTER_TYPES[0];
+  const activeType = getRoleMeta(accountType);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,6 +59,7 @@ export default function RegisterPage() {
         password,
         account_type: accountType,
         organization_name: accountType === "organization" ? orgName.trim() || null : null,
+        admin_code: accountType === "admin" ? adminCode.trim() || null : null,
         captcha_token: captcha?.enabled ? captcha.token : null,
         captcha_answer: captcha?.enabled ? captchaAnswer : null,
       });
@@ -110,15 +106,15 @@ export default function RegisterPage() {
           </div>
 
           <h1 className="text-2xl font-bold text-neutral-900 tracking-tight">Create account</h1>
-          <p className="text-sm text-neutral-500 mt-1">Admin accounts are provisioned by administrators.</p>
+          <p className="text-sm text-neutral-500 mt-1">Select your account type to get started.</p>
 
           {/* Single clean text-only segmented account type control */}
           <div
             role="tablist"
             aria-label="Account type"
-            className="mt-5 p-1 rounded-xl bg-neutral-100 border border-neutral-200/80 grid grid-cols-3 gap-1"
+            className="mt-5 p-1 rounded-xl bg-neutral-100 border border-neutral-200/80 grid grid-cols-4 gap-1"
           >
-            {REGISTER_TYPES.map((t) => {
+            {ROLE_LIST.map((t) => {
               const active = accountType === t.id;
               return (
                 <button
@@ -127,18 +123,18 @@ export default function RegisterPage() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setAccountType(t.id)}
-                  className={`py-2 px-2 rounded-lg text-xs font-medium cursor-pointer transition whitespace-nowrap ${
+                  className={`py-2 px-1 rounded-lg text-xs font-medium cursor-pointer transition whitespace-nowrap ${
                     active
                       ? "bg-white text-neutral-900 font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.12)]"
                       : "text-neutral-500 hover:text-neutral-900"
                   }`}
                 >
-                  {t.label}
+                  {t.shortLabel}
                 </button>
               );
             })}
           </div>
-          <p className="mt-2.5 mb-5 text-xs text-neutral-500 leading-snug">{activeType.hint}</p>
+          <p className="mt-2.5 mb-5 text-xs text-neutral-500 leading-snug">{activeType.description}</p>
 
           {error && (
             <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm">
@@ -160,6 +156,23 @@ export default function RegisterPage() {
                     value={orgName}
                     onChange={(e) => setOrgName(e.target.value)}
                     placeholder="Acme Security Corp"
+                    className="input pl-10"
+                  />
+                </div>
+              </div>
+            )}
+
+            {accountType === "admin" && (
+              <div>
+                <label className="label" htmlFor="reg-admin-code">Admin Setup Code (if configured)</label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-neutral-400 absolute left-3.5 top-3.5 pointer-events-none" aria-hidden="true" />
+                  <input
+                    id="reg-admin-code"
+                    type="password"
+                    value={adminCode}
+                    onChange={(e) => setAdminCode(e.target.value)}
+                    placeholder="Leave blank unless required"
                     className="input pl-10"
                   />
                 </div>

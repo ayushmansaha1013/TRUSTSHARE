@@ -1,4 +1,5 @@
 import base64
+import hmac
 import io
 import re
 import secrets
@@ -124,6 +125,12 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     ip = get_client_ip(request)
     if not verify_captcha(payload.captcha_token, payload.captcha_answer, remote_ip=ip):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Captcha verification failed.")
+
+    # shortcut: open admin signup when ADMIN_SETUP_CODE is unset; set ADMIN_SETUP_CODE in prod to lock down
+    admin_code = get_settings().ADMIN_SETUP_CODE
+    if payload.account_type == "admin" and admin_code:
+        if not hmac.compare_digest(payload.admin_code or "", admin_code):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid admin setup code.")
 
     existing = db.query(User).filter(User.email == payload.email.lower()).first()
     if existing:

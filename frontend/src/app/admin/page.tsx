@@ -138,6 +138,16 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleResetUserMfa = async (target: UserProfile) => {
+    try {
+      const res = await api.post(`/api/admin/users/${target.id}/reset-mfa`);
+      toast.info(res.data.message);
+      loadAdminData();
+    } catch (err) {
+      toast.error(apiError(err, "Failed to reset 2FA."));
+    }
+  };
+
   if (user?.role !== "admin") {
     return (
       <div className="min-h-screen bg-[#f6f6f7] text-neutral-900">
@@ -325,7 +335,20 @@ export default function AdminDashboardPage() {
                         <option value="guest">guest (external)</option>
                       </select>
                     </td>
-                    <td className="px-4 py-3 text-neutral-700">{u.mfa_enabled ? "Enabled" : "Off"}</td>
+                    <td className="px-4 py-3 text-neutral-700">
+                      <div className="flex items-center gap-2">
+                        <span>{u.mfa_enabled ? "Enabled" : "Off"}</span>
+                        {u.mfa_enabled && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetUserMfa(u)}
+                            className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-semibold"
+                          >
+                            Reset 2FA
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-4 py-3 text-neutral-500">{u.oauth_provider || "local"}</td>
                     <td className="px-4 py-3 text-right">
                       {u.id !== user.id && (

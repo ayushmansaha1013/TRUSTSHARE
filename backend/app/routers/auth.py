@@ -35,7 +35,7 @@ from app.core.security import (
     verify_password,
 )
 from app.db.database import get_db
-from app.models.models import Organization, OrganizationMember, PasswordResetToken, User, UserSession
+from app.models.models import MfaBackupCode, Organization, OrganizationMember, PasswordResetToken, User, UserSession
 from app.schemas.schemas import (
     CaptchaChallengeOut,
     ForgotPasswordRequest,
@@ -223,20 +223,44 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
                 detail="MFA_REQUIRED",
             )
         totp = pyotp.TOTP(user.mfa_secret)
-        if not totp.verify(payload.mfa_code.strip(), valid_window=1):
-            record_audit_log(
-                db,
-                action="MFA_FAILED",
-                status="failed",
-                request=request,
-                user_id=user.id,
-                actor_email=user.email,
-                resource_type="auth",
+        code_raw = payload.mfa_code.strip()
+        if not totp.verify(code_raw, valid_window=1):
+            normalized = re.sub(r"[\s-]+", "", code_raw.upper())
+            backup = (
+                db.query(MfaBackupCode)
+                .filter(
+                    MfaBackupCode.user_id == user.id,
+                    MfaBackupCode.code_hash == sha256_hex(normalized),
+                    MfaBackupCode.is_used == False,  # noqa: E712
+                )
+                .first()
             )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid MFA verification code.",
-            )
+            if backup:
+                backup.is_used = True
+                db.commit()
+                record_audit_log(
+                    db,
+                    action="MFA_BACKUP_CODE_USED",
+                    status="warning",
+                    request=request,
+                    user_id=user.id,
+                    actor_email=user.email,
+                    resource_type="auth",
+                )
+            else:
+                record_audit_log(
+                    db,
+                    action="MFA_FAILED",
+                    status="failed",
+                    request=request,
+                    user_id=user.id,
+                    actor_email=user.email,
+                    resource_type="auth",
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid MFA verification code.",
+                )
 
     if payload.expected_role and user.role != payload.expected_role:
         role_labels = {
@@ -391,8 +415,15 @@ def verify_and_enable_mfa(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid MFA code.")
 
     current_user.mfa_enabled = True
+    db.query(MfaBackupCode).filter(MfaBackupCode.user_id == current_user.id).delete()
+    backup_codes: list[str] = []
+    for _ in range(6):
+        raw = secrets.token_hex(4).upper()
+        formatted = f"{raw[:4]}-{raw[4:]}"
+        backup_codes.append(formatted)
+        db.add(MfaBackupCode(user_id=current_user.id, code_hash=sha256_hex(raw)))
     db.commit()
-    return {"message": "MFA enabled successfully."}
+    return {"message": "MFA enabled successfully.", "backup_codes": backup_codes}
 
 
 @router.post("/mfa/disable")
@@ -410,6 +441,7 @@ def disable_mfa(
 
     current_user.mfa_enabled = False
     current_user.mfa_secret = None
+    db.query(MfaBackupCode).filter(MfaBackupCode.user_id == current_user.id).delete()
     db.commit()
     return {"message": "MFA disabled successfully."}
 

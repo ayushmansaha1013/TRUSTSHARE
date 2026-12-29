@@ -20,7 +20,7 @@ class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=72)
     expected_role: Literal["admin", "organization", "user", "guest"] | None = None
-    mfa_code: str | None = Field(default=None, max_length=10)
+    mfa_code: str | None = Field(default=None, max_length=16)
     captcha_token: str | None = None
     captcha_answer: str | None = None
 
@@ -322,11 +322,11 @@ class OrgCreate(BaseModel):
 
 class OrgMemberAdd(BaseModel):
     email: EmailStr
-    role: Literal["admin", "member", "guest"] = "member"
+    role: str = Field(default="member", min_length=2, max_length=24)
 
 
 class OrgMemberRoleUpdate(BaseModel):
-    role: Literal["admin", "member", "guest"]
+    role: str = Field(..., min_length=2, max_length=24)
 
 
 class OrgMemberOut(BaseModel):
@@ -335,7 +335,30 @@ class OrgMemberOut(BaseModel):
     email: str
     full_name: str
     role: str
+    role_label: str = ""
+    mfa_enabled: bool = False
     created_at: datetime
+
+
+class OrgRoleCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=48)
+    can_share_files: bool = True
+    can_manage_files: bool = False
+    can_manage_members: bool = False
+    can_promote_members: bool = False
+    require_mfa: bool = False
+
+
+class OrgRoleOut(BaseModel):
+    id: int | None = None
+    key: str
+    name: str
+    is_builtin: bool = False
+    can_share_files: bool
+    can_manage_files: bool
+    can_manage_members: bool
+    can_promote_members: bool
+    require_mfa: bool
 
 
 class OrgFileShare(BaseModel):
@@ -362,6 +385,9 @@ class OrgOut(BaseModel):
     description: str | None
     owner_id: int
     my_role: str
+    my_role_label: str = ""
+    my_permissions: dict[str, bool] = {}
+    mfa_blocked: bool = False
     member_count: int
     file_count: int
     created_at: datetime

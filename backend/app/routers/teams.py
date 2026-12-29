@@ -17,6 +17,7 @@ from app.models.models import (
     Organization,
     OrganizationFile,
     OrganizationMember,
+    OrganizationRole,
     User,
 )
 from app.schemas.schemas import (
@@ -27,9 +28,56 @@ from app.schemas.schemas import (
     OrgMemberOut,
     OrgMemberRoleUpdate,
     OrgOut,
+    OrgRoleCreate,
+    OrgRoleOut,
 )
 
 router = APIRouter(prefix="/api/teams", tags=["Organizations / Teams"])
+
+BUILTIN_ORG_ROLES: dict[str, dict] = {
+    "owner": {
+        "name": "Owner",
+        "can_share_files": True,
+        "can_manage_files": True,
+        "can_manage_members": True,
+        "can_promote_members": True,
+        "require_mfa": False,
+    },
+    "admin": {
+        "name": "Org Admin",
+        "can_share_files": True,
+        "can_manage_files": True,
+        "can_manage_members": True,
+        "can_promote_members": True,
+        "require_mfa": False,
+    },
+    "manager": {
+        "name": "Manager",
+        "can_share_files": True,
+        "can_manage_files": True,
+        "can_manage_members": True,
+        "can_promote_members": True,
+        "require_mfa": False,
+    },
+    "member": {
+        "name": "Member",
+        "can_share_files": True,
+        "can_manage_files": False,
+        "can_manage_members": False,
+        "can_promote_members": False,
+        "require_mfa": False,
+    },
+    "guest": {
+        "name": "Guest",
+        "can_share_files": False,
+        "can_manage_files": False,
+        "can_manage_members": False,
+        "can_promote_members": False,
+        "require_mfa": False,
+    },
+}
+
+PERM_KEYS = ("can_share_files", "can_manage_files", "can_manage_members", "can_promote_members", "require_mfa")
 
 
 def _slugify(name: str) -> str:
@@ -51,9 +99,68 @@ def _require_membership(db: Session, org_id: int, user: User) -> tuple[Organizat
     return org, member
 
 
-def _to_org_out(db: Session, org: Organization, my_role: str) -> OrgOut:
+def _resolve_role_info(db: Session, org_id: int, role_key: str) -> dict:
+    if role_key in BUILTIN_ORG_ROLES:
+        return BUILTIN_ORG_ROLES[role_key]
+    custom = (
+        db.query(OrganizationRole)
+        .filter(OrganizationRole.org_id == org_id, OrganizationRole.key == role_key)
+        .first()
+    )
+    if custom:
+        return {
+            "name": custom.name,
+            "can_share_files": bool(custom.can_share_files),
+            "can_manage_files": bool(custom.can_manage_files),
+            "can_manage_members": bool(custom.can_manage_members),
+            "can_promote_members": bool(custom.can_promote_members),
+            "require_mfa": bool(custom.require_mfa),
+        }
+    return BUILTIN_ORG_ROLES["member"]
+
+
+def _resolve_actor_perms(
+    db: Session, org_id: int, user: User, member: OrganizationMember | None
+) -> tuple[str, dict[str, bool], bool]:
+    if user.role == "admin":
+        full = {k: (k != "require_mfa") for k in PERM_KEYS}
+        label = _resolve_role_info(db, org_id, member.role)["name"] if member else "Platform Admin"
+        return label, full, False
+    role_key = member.role if member else "guest"
+    info = _resolve_role_info(db, org_id, role_key)
+    perms = {k: bool(info[k]) for k in PERM_KEYS}
+    mfa_blocked = bool(perms["require_mfa"] and not user.mfa_enabled)
+    return str(info["name"]), perms, mfa_blocked
+
+
+def _enforce_role_mfa(mfa_blocked: bool) -> None:
+    if mfa_blocked:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Two-Factor Authentication is required for your workspace role. Enable 2FA in Security Settings.",
+        )
+
+
+def _validate_assignable_role(db: Session, org_id: int, role_key: str) -> str:
+    if role_key == "owner":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot assign the owner role.")
+    if role_key in ("admin", "manager", "member", "guest"):
+        return BUILTIN_ORG_ROLES[role_key]["name"]
+    custom = (
+        db.query(OrganizationRole)
+        .filter(OrganizationRole.org_id == org_id, OrganizationRole.key == role_key)
+        .first()
+    )
+    if not custom:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid workspace role.")
+    return custom.name
+
+
+def _to_org_out(db: Session, org: Organization, user: User, member: OrganizationMember | None) -> OrgOut:
     member_count = db.query(OrganizationMember).filter(OrganizationMember.org_id == org.id).count()
     file_count = db.query(OrganizationFile).filter(OrganizationFile.org_id == org.id).count()
+    my_role = member.role if member else ("admin" if user.role == "admin" else "guest")
+    role_label, perms, mfa_blocked = _resolve_actor_perms(db, org.id, user, member)
     return OrgOut(
         id=org.id,
         name=org.name,
@@ -61,6 +168,9 @@ def _to_org_out(db: Session, org: Organization, my_role: str) -> OrgOut:
         description=org.description,
         owner_id=org.owner_id,
         my_role=my_role,
+        my_role_label=role_label,
+        my_permissions=perms,
+        mfa_blocked=mfa_blocked,
         member_count=member_count,
         file_count=file_count,
         created_at=org.created_at,
@@ -78,7 +188,7 @@ def list_my_orgs(current_user: User = Depends(get_current_user), db: Session = D
                 .filter(OrganizationMember.org_id == org.id, OrganizationMember.user_id == current_user.id)
                 .first()
             )
-            out.append(_to_org_out(db, org, member.role if member else "admin"))
+            out.append(_to_org_out(db, org, current_user, member))
         return out
 
     memberships = (
@@ -90,7 +200,7 @@ def list_my_orgs(current_user: User = Depends(get_current_user), db: Session = D
     for m in memberships:
         org = db.query(Organization).filter(Organization.id == m.org_id).first()
         if org:
-            out.append(_to_org_out(db, org, m.role))
+            out.append(_to_org_out(db, org, current_user, m))
     return out
 
 
@@ -132,7 +242,139 @@ def create_org(
         resource_id=org.id,
         details={"name": org.name},
     )
-    return _to_org_out(db, org, "owner")
+    return _to_org_out(db, org, current_user, owner_member)
+
+
+@router.get("/{org_id}/roles", response_model=list[OrgRoleOut])
+def list_org_roles(
+    org_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_membership(db, org_id, current_user)
+    out: list[OrgRoleOut] = [
+        OrgRoleOut(id=None, key=key, is_builtin=True, **meta)
+        for key, meta in BUILTIN_ORG_ROLES.items()
+    ]
+    custom_rows = (
+        db.query(OrganizationRole)
+        .filter(OrganizationRole.org_id == org_id)
+        .order_by(OrganizationRole.created_at.asc())
+        .all()
+    )
+    for r in custom_rows:
+        out.append(
+            OrgRoleOut(
+                id=r.id,
+                key=r.key,
+                name=r.name,
+                is_builtin=False,
+                can_share_files=r.can_share_files,
+                can_manage_files=r.can_manage_files,
+                can_manage_members=r.can_manage_members,
+                can_promote_members=r.can_promote_members,
+                require_mfa=r.require_mfa,
+            )
+        )
+    return out
+
+
+@router.post("/{org_id}/roles", response_model=OrgRoleOut, status_code=status.HTTP_201_CREATED)
+def create_org_role(
+    org_id: int,
+    payload: OrgRoleCreate,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    org, actor_member = _require_membership(db, org_id, current_user)
+    _label, _perms, mfa_blocked = _resolve_actor_perms(db, org_id, current_user, actor_member)
+    _enforce_role_mfa(mfa_blocked)
+    if current_user.role != "admin" and (not actor_member or actor_member.role not in ("owner", "admin")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only owners or org admins can create custom roles.")
+
+    clean_name = payload.name.strip()
+    role = OrganizationRole(
+        org_id=org_id,
+        key=f"role-{uuid.uuid4().hex[:8]}",
+        name=clean_name,
+        can_share_files=payload.can_share_files,
+        can_manage_files=payload.can_manage_files,
+        can_manage_members=payload.can_manage_members,
+        can_promote_members=payload.can_promote_members,
+        require_mfa=payload.require_mfa,
+    )
+    db.add(role)
+    db.commit()
+    db.refresh(role)
+
+    record_audit_log(
+        db,
+        action="ORG_ROLE_CREATED",
+        status="success",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="organization",
+        resource_id=org_id,
+        details={"org": org.name, "role_name": role.name, "require_mfa": role.require_mfa},
+    )
+    return OrgRoleOut(
+        id=role.id,
+        key=role.key,
+        name=role.name,
+        is_builtin=False,
+        can_share_files=role.can_share_files,
+        can_manage_files=role.can_manage_files,
+        can_manage_members=role.can_manage_members,
+        can_promote_members=role.can_promote_members,
+        require_mfa=role.require_mfa,
+    )
+
+
+@router.delete("/{org_id}/roles/{role_id}")
+def delete_org_role(
+    org_id: int,
+    role_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    org, actor_member = _require_membership(db, org_id, current_user)
+    _label, _perms, mfa_blocked = _resolve_actor_perms(db, org_id, current_user, actor_member)
+    _enforce_role_mfa(mfa_blocked)
+    if current_user.role != "admin" and (not actor_member or actor_member.role not in ("owner", "admin")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only owners or org admins can delete custom roles.")
+
+    role = (
+        db.query(OrganizationRole)
+        .filter(OrganizationRole.id == role_id, OrganizationRole.org_id == org_id)
+        .first()
+    )
+    if not role:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Custom role not found.")
+
+    role_name = role.name
+    # Reset members holding the deleted custom role back to standard member
+    db.query(OrganizationMember).filter(
+        OrganizationMember.org_id == org_id,
+        OrganizationMember.role == role.key,
+    ).update({"role": "member"})
+    db.delete(role)
+    db.commit()
+
+    record_audit_log(
+        db,
+        action="ORG_ROLE_DELETED",
+        status="warning",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="organization",
+        resource_id=org_id,
+        details={"org": org.name, "role_name": role_name},
+    )
+    return {"message": f"Custom role '{role_name}' deleted."}
 
 
 @router.get("/{org_id}/members", response_model=list[OrgMemberOut])
@@ -155,6 +397,8 @@ def list_org_members(
             email=r.user.email,
             full_name=r.user.full_name,
             role=r.role,
+            role_label=_resolve_role_info(db, org_id, r.role)["name"],
+            mfa_enabled=bool(r.user.mfa_enabled),
             created_at=r.created_at,
         )
         for r in rows
@@ -171,8 +415,15 @@ def add_org_member(
     db: Session = Depends(get_db),
 ):
     org, actor_member = _require_membership(db, org_id, current_user)
-    if current_user.role != "admin" and (not actor_member or actor_member.role not in ("owner", "admin")):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only team owners/admins can add members.")
+    _label, perms, mfa_blocked = _resolve_actor_perms(db, org_id, current_user, actor_member)
+    _enforce_role_mfa(mfa_blocked)
+    if not perms["can_manage_members"]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions to add members.")
+
+    role_label = _validate_assignable_role(db, org_id, payload.role)
+    is_top_admin = current_user.role == "admin" or (actor_member is not None and actor_member.role == "owner")
+    if payload.role == "admin" and not is_top_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only owners or platform admins can assign Org Admin.")
 
     target = db.query(User).filter(User.email == payload.email.lower()).first()
     if not target:
@@ -203,7 +454,7 @@ def add_org_member(
         actor_email=current_user.email,
         resource_type="organization",
         resource_id=org_id,
-        details={"added_email": target.email, "role": payload.role},
+        details={"added_email": target.email, "role": role_label},
     )
     create_notification(
         db,
@@ -211,7 +462,7 @@ def add_org_member(
         notif_type="share",
         severity="info",
         title=f"Added to team '{org.name}'",
-        message=f"{current_user.email} added you as {payload.role} in '{org.name}'.",
+        message=f"{current_user.email} added you as {role_label} in '{org.name}'.",
     )
     return OrgMemberOut(
         id=member.id,
@@ -219,6 +470,8 @@ def add_org_member(
         email=target.email,
         full_name=target.full_name,
         role=member.role,
+        role_label=role_label,
+        mfa_enabled=bool(target.mfa_enabled),
         created_at=member.created_at,
     )
 
@@ -228,11 +481,14 @@ def update_org_member_role(
     org_id: int,
     member_id: int,
     payload: OrgMemberRoleUpdate,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _org, actor_member = _require_membership(db, org_id, current_user)
-    if current_user.role != "admin" and (not actor_member or actor_member.role not in ("owner", "admin")):
+    org, actor_member = _require_membership(db, org_id, current_user)
+    _label, perms, mfa_blocked = _resolve_actor_perms(db, org_id, current_user, actor_member)
+    _enforce_role_mfa(mfa_blocked)
+    if not perms["can_promote_members"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient team permissions.")
 
     member = (
@@ -245,15 +501,46 @@ def update_org_member_role(
     if member.role == "owner":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot change the team owner's role.")
 
+    is_top_admin = current_user.role == "admin" or (actor_member is not None and actor_member.role == "owner")
+    if (member.role == "admin" or payload.role == "admin") and not is_top_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the team owner or platform admin can assign or modify Org Admin.",
+        )
+
+    role_label = _validate_assignable_role(db, org_id, payload.role)
+    old_label = _resolve_role_info(db, org_id, member.role)["name"]
     member.role = payload.role
     db.commit()
     db.refresh(member)
+
+    record_audit_log(
+        db,
+        action="ORG_MEMBER_ROLE_CHANGED",
+        status="success",
+        request=request,
+        user_id=current_user.id,
+        actor_email=current_user.email,
+        resource_type="organization",
+        resource_id=org_id,
+        details={"target_email": member.user.email, "from": old_label, "to": role_label},
+    )
+    create_notification(
+        db,
+        user_id=member.user_id,
+        notif_type="share",
+        severity="info",
+        title=f"Role updated in '{org.name}'",
+        message=f"{current_user.email} updated your role to {role_label} in '{org.name}'.",
+    )
     return OrgMemberOut(
         id=member.id,
         user_id=member.user_id,
         email=member.user.email,
         full_name=member.user.full_name,
         role=member.role,
+        role_label=role_label,
+        mfa_enabled=bool(member.user.mfa_enabled),
         created_at=member.created_at,
     )
 
@@ -266,6 +553,7 @@ def remove_org_member(
     db: Session = Depends(get_db),
 ):
     _org, actor_member = _require_membership(db, org_id, current_user)
+    _label, perms, mfa_blocked = _resolve_actor_perms(db, org_id, current_user, actor_member)
     member = (
         db.query(OrganizationMember)
         .filter(OrganizationMember.id == member_id, OrganizationMember.org_id == org_id)
@@ -275,12 +563,15 @@ def remove_org_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found.")
     if member.role == "owner":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove the team owner.")
-    if (
-        current_user.role != "admin"
-        and member.user_id != current_user.id
-        and (not actor_member or actor_member.role not in ("owner", "admin"))
-    ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient team permissions.")
+
+    is_self = member.user_id == current_user.id
+    if not is_self:
+        _enforce_role_mfa(mfa_blocked)
+        if not perms["can_manage_members"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient team permissions.")
+        is_top_admin = current_user.role == "admin" or (actor_member is not None and actor_member.role == "owner")
+        if member.role == "admin" and not is_top_admin:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only owners or platform admins can remove an Org Admin.")
 
     db.delete(member)
     db.commit()
@@ -330,8 +621,10 @@ def share_file_with_org(
     db: Session = Depends(get_db),
 ):
     org, actor_member = _require_membership(db, org_id, current_user)
-    if current_user.role != "admin" and actor_member and actor_member.role == "guest":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Guests cannot upload/share files to teams.")
+    _label, perms, mfa_blocked = _resolve_actor_perms(db, org_id, current_user, actor_member)
+    _enforce_role_mfa(mfa_blocked)
+    if not perms["can_share_files"]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your workspace role cannot share files to teams.")
 
     file_record = (
         db.query(FileRecord)
@@ -391,7 +684,10 @@ def download_org_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _require_membership(db, org_id, current_user)
+    _org, actor_member = _require_membership(db, org_id, current_user)
+    _label, _perms, mfa_blocked = _resolve_actor_perms(db, org_id, current_user, actor_member)
+    _enforce_role_mfa(mfa_blocked)
+
     org_file = (
         db.query(OrganizationFile)
         .filter(OrganizationFile.id == org_file_id, OrganizationFile.org_id == org_id)
@@ -457,6 +753,9 @@ def unshare_org_file(
     db: Session = Depends(get_db),
 ):
     _org, actor_member = _require_membership(db, org_id, current_user)
+    _label, perms, mfa_blocked = _resolve_actor_perms(db, org_id, current_user, actor_member)
+    _enforce_role_mfa(mfa_blocked)
+
     org_file = (
         db.query(OrganizationFile)
         .filter(OrganizationFile.id == org_file_id, OrganizationFile.org_id == org_id)
@@ -464,11 +763,7 @@ def unshare_org_file(
     )
     if not org_file:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shared team file not found.")
-    if (
-        current_user.role != "admin"
-        and org_file.shared_by != current_user.id
-        and (not actor_member or actor_member.role not in ("owner", "admin"))
-    ):
+    if current_user.role != "admin" and org_file.shared_by != current_user.id and not perms["can_manage_files"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions.")
     db.delete(org_file)
     db.commit()

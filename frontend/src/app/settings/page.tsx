@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, KeyRound, Laptop, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Copy, KeyRound, Laptop, ShieldCheck } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -28,6 +28,7 @@ export default function SettingsPage() {
   const [mfaQr, setMfaQr] = useState("");
   const [mfaSecret, setMfaSecret] = useState("");
   const [mfaCode, setMfaCode] = useState("");
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [mfaBusy, setMfaBusy] = useState(false);
   const [confirmRevokeSess, setConfirmRevokeSess] = useState<SessionItem | null>(null);
 
@@ -68,6 +69,9 @@ export default function SettingsPage() {
     try {
       const res = await api.post("/api/auth/mfa/verify", { code: mfaCode });
       toast.success(res.data.message);
+      if (Array.isArray(res.data.backup_codes)) {
+        setBackupCodes(res.data.backup_codes);
+      }
       setMfaQr("");
       setMfaCode("");
       loadSettings();
@@ -85,6 +89,7 @@ export default function SettingsPage() {
       const res = await api.post("/api/auth/mfa/disable", { code: mfaCode });
       toast.info(res.data.message);
       setMfaCode("");
+      setBackupCodes([]);
       loadSettings();
     } catch (err) {
       toast.error(apiError(err, "Invalid 6-digit MFA code."));
@@ -175,20 +180,58 @@ export default function SettingsPage() {
                 </div>
               )
             ) : (
-              <form onSubmit={handleDisableMfa} className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center max-w-md">
-                <input
-                  type="text"
-                  required
-                  maxLength={6}
-                  placeholder="Enter 6-digit code to disable"
-                  value={mfaCode}
-                  onChange={(e) => setMfaCode(e.target.value)}
-                  className="input flex-1"
-                />
-                <Button type="submit" variant="danger" loading={mfaBusy}>
-                  Disable MFA
-                </Button>
-              </form>
+              <div className="space-y-4">
+                {backupCodes.length > 0 && (
+                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-amber-900">
+                          Save Your 6 One-Time Backup Recovery Codes
+                        </div>
+                        <p className="text-[11px] text-amber-800">
+                          Shown once. Use any code on the login page if you lose access to your authenticator app.
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<Copy className="w-3.5 h-3.5" />}
+                        onClick={() => {
+                          navigator.clipboard.writeText(backupCodes.join("\n"));
+                          toast.success("Backup codes copied.");
+                        }}
+                      >
+                        Copy
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {backupCodes.map((code) => (
+                        <code
+                          key={code}
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 text-xs font-mono font-semibold text-neutral-900 text-center"
+                        >
+                          {code}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <form onSubmit={handleDisableMfa} className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center max-w-md">
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    placeholder="Enter 6-digit code to disable"
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value)}
+                    className="input flex-1"
+                  />
+                  <Button type="submit" variant="danger" loading={mfaBusy}>
+                    Disable MFA
+                  </Button>
+                </form>
+              </div>
             )}
           </section>
 

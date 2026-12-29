@@ -146,6 +146,9 @@ export interface OrgItem {
   description: string | null;
   owner_id: number;
   my_role: string;
+  my_role_label?: string;
+  my_permissions?: Record<string, boolean>;
+  mfa_blocked?: boolean;
   member_count: number;
   file_count: number;
   created_at: string;
@@ -157,7 +160,21 @@ export interface OrgMemberItem {
   email: string;
   full_name: string;
   role: string;
+  role_label?: string;
+  mfa_enabled?: boolean;
   created_at: string;
+}
+
+export interface OrgRoleItem {
+  id: number | null;
+  key: string;
+  name: string;
+  is_builtin: boolean;
+  can_share_files: boolean;
+  can_manage_files: boolean;
+  can_manage_members: boolean;
+  can_promote_members: boolean;
+  require_mfa: boolean;
 }
 
 export interface OrgFileItem {

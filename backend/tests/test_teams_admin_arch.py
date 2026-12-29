@@ -1,5 +1,6 @@
 import re
 
+import pyotp
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -314,3 +315,101 @@ def test_four_roles_portal_guards_and_demo_seed(arch_env):
     )
     assert ok_admin.status_code == 201
     assert ok_admin.json()["user"]["role"] == "admin"
+
+
+def test_custom_org_roles_promotions_and_2fa_enforcement(arch_env):
+    client, _, SessionCls = arch_env
+
+    db = SessionCls()
+    try:
+        seed_demo_data(db)
+    finally:
+        db.close()
+
+    def _login(email: str, expected_role: str, mfa_code: str | None = None):
+        return client.post(
+            "/api/auth/login",
+            json={
+                "email": email,
+                "password": DEMO_PASSWORD,
+                "expected_role": expected_role,
+                "mfa_code": mfa_code,
+            },
+        )
+
+    admin_headers = {"Authorization": f"Bearer {_login('admin@trustshare.app', 'admin').json()['access_token']}"}
+    org_headers = {"Authorization": f"Bearer {_login('org@trustshare.app', 'organization').json()['access_token']}"}
+    ind_login = _login("individual@trustshare.app", "user").json()
+    ind_headers = {"Authorization": f"Bearer {ind_login['access_token']}"}
+    ind_user_id = ind_login["user"]["id"]
+
+    orgs = client.get("/api/teams", headers=org_headers).json()
+    org_id = orgs[0]["id"]
+    org_files = client.get(f"/api/teams/{org_id}/files", headers=org_headers).json()
+    org_file_id = org_files[0]["id"]
+
+    # 1. Create a custom role requiring 2FA (Option B)
+    role_res = client.post(
+        f"/api/teams/{org_id}/roles",
+        json={
+            "name": "Security Manager",
+            "can_share_files": True,
+            "can_manage_files": True,
+            "can_manage_members": True,
+            "can_promote_members": True,
+            "require_mfa": True,
+        },
+        headers=org_headers,
+    )
+    assert role_res.status_code == 201, role_res.text
+    custom_role = role_res.json()
+    assert custom_role["name"] == "Security Manager"
+    assert custom_role["require_mfa"] is True
+
+    # 2. Promote Individual User into custom Security Manager role
+    members = client.get(f"/api/teams/{org_id}/members", headers=org_headers).json()
+    ind_member = next(m for m in members if m["email"] == "individual@trustshare.app")
+    promo = client.patch(
+        f"/api/teams/{org_id}/members/{ind_member['id']}",
+        json={"role": custom_role["key"]},
+        headers=org_headers,
+    )
+    assert promo.status_code == 200, promo.text
+    assert promo.json()["role_label"] == "Security Manager"
+
+    # 3. Verify 2FA enforcement blocks workspace download until user enables 2FA
+    ind_orgs = client.get("/api/teams", headers=ind_headers).json()
+    assert ind_orgs[0]["mfa_blocked"] is True
+    assert client.get(f"/api/teams/{org_id}/files/{org_file_id}/download", headers=ind_headers).status_code == 403
+
+    # 4. Enable free TOTP 2FA -> receive 6 backup codes -> download now succeeds
+    setup = client.post("/api/auth/mfa/setup", headers=ind_headers).json()
+    totp_code = pyotp.TOTP(setup["secret"]).now()
+    ver = client.post("/api/auth/mfa/verify", json={"code": totp_code}, headers=ind_headers)
+    assert ver.status_code == 200
+    backup_codes = ver.json()["backup_codes"]
+    assert len(backup_codes) == 6
+
+    ind_orgs_after = client.get("/api/teams", headers=ind_headers).json()
+    assert ind_orgs_after[0]["mfa_blocked"] is False
+    dl = client.get(f"/api/teams/{org_id}/files/{org_file_id}/download", headers=ind_headers)
+    assert dl.status_code == 200
+    assert b"AES-256-GCM" in dl.content
+
+    # 5. Backup recovery code works once on /login, fails on reuse
+    used_code = backup_codes[0]
+    assert _login("individual@trustshare.app", "user", mfa_code=used_code).status_code == 200
+    assert _login("individual@trustshare.app", "user", mfa_code=used_code).status_code == 401
+
+    # 6. Admin Reset 2FA unlocks account cleanly
+    reset = client.post(f"/api/admin/users/{ind_user_id}/reset-mfa", headers=admin_headers)
+    assert reset.status_code == 200
+    assert _login("individual@trustshare.app", "user").status_code == 200
+
+    # 7. Deleting custom role gracefully resets member back to built-in Member
+    del_role = client.delete(f"/api/teams/{org_id}/roles/{custom_role['id']}", headers=org_headers)
+    assert del_role.status_code == 200
+    members_after = client.get(f"/api/teams/{org_id}/members", headers=org_headers).json()
+    ind_after = next(m for m in members_after if m["email"] == "individual@trustshare.app")
+    assert ind_after["role"] == "member"
+    assert ind_after["role_label"] == "Member"

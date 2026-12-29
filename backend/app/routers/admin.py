@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.core.anomaly import compute_anomaly_scores
 from app.core.config import get_settings
-from app.core.monitoring import record_audit_log
+from app.core.monitoring import create_notification, record_audit_log
 from app.core.security import require_role
 from app.db.database import get_db
 from app.models.models import (
@@ -12,6 +12,7 @@ from app.models.models import (
     ExternalDispatchLog,
     FileRecord,
     FileVersion,
+    MfaBackupCode,
     Organization,
     OrganizationFile,
     OrganizationMember,
@@ -145,6 +146,44 @@ def admin_delete_user(
         details={"deleted_email": email},
     )
     return {"message": f"User {email} deleted."}
+
+
+@router.post("/users/{user_id}/reset-mfa")
+def admin_reset_user_mfa(
+    user_id: int,
+    request: Request,
+    admin_user: User = Depends(require_role(["admin"])),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+    target.mfa_enabled = False
+    target.mfa_secret = None
+    db.query(MfaBackupCode).filter(MfaBackupCode.user_id == target.id).delete()
+    db.commit()
+
+    record_audit_log(
+        db,
+        action="ADMIN_MFA_RESET",
+        status="warning",
+        request=request,
+        user_id=admin_user.id,
+        actor_email=admin_user.email,
+        resource_type="user",
+        resource_id=target.id,
+        details={"target_email": target.email},
+    )
+    create_notification(
+        db,
+        user_id=target.id,
+        notif_type="security_alert",
+        severity="warning",
+        title="Two-Factor Authentication reset",
+        message=f"Administrator {admin_user.email} reset your Two-Factor Authentication. Re-enable it in Security Settings.",
+    )
+    return {"message": f"Two-Factor Authentication reset for {target.email}."}
 
 
 @router.get("/organizations")

@@ -289,17 +289,17 @@ export default function LoginPage() {
             {mfaRequired && (
               <div>
                 <label className="block text-xs font-medium text-amber-700 mb-1.5">
-                  Authenticator 6-Digit MFA Code
+                  Authenticator 6-Digit Code or Backup Code
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-amber-600 absolute left-3.5 top-3.5 pointer-events-none" aria-hidden="true" />
                   <input
                     type="text"
                     required
-                    maxLength={6}
+                    maxLength={12}
                     value={mfaCode}
                     onChange={(e) => setMfaCode(e.target.value)}
-                    placeholder="123456"
+                    placeholder="123456 or ABCD-1234"
                     className="input pl-10 tracking-widest border-amber-400 focus:border-amber-400"
                   />
                 </div>

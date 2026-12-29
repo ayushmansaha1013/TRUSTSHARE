@@ -278,3 +278,28 @@ class ExternalDispatchLog(Base):
     subject = Column(String(160), nullable=False)
     status = Column(String(32), default="queued_local", nullable=False)  # sent | queued_local | failed
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class OrganizationRole(Base):
+    __tablename__ = "organization_roles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    key = Column(String(24), nullable=False, index=True)
+    name = Column(String(48), nullable=False)
+    can_share_files = Column(Boolean, default=True, nullable=False)
+    can_manage_files = Column(Boolean, default=False, nullable=False)
+    can_manage_members = Column(Boolean, default=False, nullable=False)
+    can_promote_members = Column(Boolean, default=False, nullable=False)
+    require_mfa = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class MfaBackupCode(Base):
+    __tablename__ = "mfa_backup_codes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False, index=True)
+    is_used = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
